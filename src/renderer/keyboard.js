@@ -1,0 +1,809 @@
+/* Ergonomic floating dockable touchscreen keyboard:
+ * - Full Pinyin (26-key), T9 9-key Pinyin, Handwriting (square 米字格), English, Number
+ * - Left / Center / Right dock switching for wide lobby touchscreens
+ * - Big candidate paging buttons, long-press backspace repeat, crisp SVG icons
+ */
+(function () {
+  'use strict';
+
+  const ICONS = {
+    back: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 6H9l-6 6 6 6h12a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1z"/><line x1="17" y1="9" x2="11" y2="15"/><line x1="11" y1="9" x2="17" y2="15"/></svg>',
+    shift: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l8 8h-5v8H9v-8H4z"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>',
+    hide: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    left: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="5" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
+    center: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="8.5" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
+    right: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
+  };
+
+  const LAYOUTS = {
+    py: [
+      ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+      ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+      [{ k: 'clear', label: '清空', wide: 1.45 }, 'z', 'x', 'c', 'v', 'b', 'n', 'm', { k: 'back', icon: 'back', wide: 1.65 }],
+    ],
+    en: [
+      ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+      ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+      ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '/'],
+      [{ k: 'shift', icon: 'shift', wide: 1.4 }, 'z', 'x', 'c', 'v', 'b', 'n', 'm', '.', '-', { k: 'back', icon: 'back', wide: 1.4 }],
+    ],
+    num: [
+      ['1', '2', '3', { k: 'back', icon: 'back' }],
+      ['4', '5', '6', '-'],
+      ['7', '8', '9', 'X'],
+      [{ k: 'clear', label: '清空' }, '0', '.', '/'],
+    ],
+  };
+
+  const T9_KEYS = [
+    { d: '1', sub: '分词' }, { d: '2', sub: 'ABC' }, { d: '3', sub: 'DEF' },
+    { d: '4', sub: 'GHI' }, { d: '5', sub: 'JKL' }, { d: '6', sub: 'MNO' },
+    { d: '7', sub: 'PQRS' }, { d: '8', sub: 'TUV' }, { d: '9', sub: 'WXYZ' },
+  ];
+
+  const MODE_LABELS = { py: '全拼', t9: '九宫格', hw: '手写', en: '英文', num: '数字' };
+  const HW_SYMS = ['·', '：', '《', '》', '，', '—'];
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function Keyboard(root, opts) {
+    this.root = root;
+    this.ime = opts.ime;
+    this.modes = opts.modes || ['py', 't9', 'hw', 'en', 'num'];
+    this.mode = this.modes[0];
+    this.dock = opts.dock || 'center';
+    this.allowDock = opts.allowDock !== false;
+    this.onHide = opts.onHide || null;
+    this.target = null;
+    this.compose = '';
+    this.t9Locked = '';
+    this.t9Syls = [];
+    this.cands = [];
+    this.assoc = null;
+    this.caps = false;
+    this.strokes = [];
+    this.submitLabel = opts.submitLabel || '检索';
+    this.repeatTimer = null;
+    this.repeatInt = null;
+    this._build();
+  }
+
+  Keyboard.prototype._build = function () {
+    const r = this.root;
+    r.innerHTML = '';
+    r.classList.add('kb-dock-' + this.dock);
+
+    // Top toolbar: mode switcher + dock position + close button
+    this.toolbar = el('div', 'kb-top');
+    const modeTabs = el('div', 'kb-modes');
+    modeTabs.setAttribute('role', 'tablist');
+    modeTabs.setAttribute('aria-label', '输入模式');
+    this.modeBtns = {};
+    for (const m of this.modes) {
+      const b = el('button', 'kb-mode', MODE_LABELS[m]);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', 'false');
+      b.addEventListener('click', () => this.setMode(m));
+      this.modeBtns[m] = b;
+      modeTabs.append(b);
+    }
+    const tools = el('div', 'kb-tools');
+    if (this.allowDock) {
+      const dockGroup = el('div', 'kb-dock-group');
+      dockGroup.setAttribute('role', 'group');
+      dockGroup.setAttribute('aria-label', '键盘停靠位置');
+      this.dockBtns = {};
+      for (const [pos, title] of [['left', '靠左'], ['center', '居中'], ['right', '靠右']]) {
+        const b = el('button', 'kb-tool-btn', '');
+        b.type = 'button';
+        b.title = title;
+        b.setAttribute('aria-label', `键盘${title}`);
+        b.setAttribute('aria-pressed', 'false');
+        b.innerHTML = ICONS[pos];
+        b.addEventListener('click', () => this.setDock(pos));
+        this.dockBtns[pos] = b;
+        dockGroup.append(b);
+      }
+      tools.append(dockGroup);
+    }
+    if (this.onHide) {
+      const hideBtn = el('button', 'kb-hide-btn');
+      hideBtn.type = 'button';
+      hideBtn.setAttribute('aria-label', '收起键盘');
+      hideBtn.innerHTML = ICONS.hide + '<span>收起</span>';
+      hideBtn.addEventListener('click', () => this.onHide());
+      tools.append(hideBtn);
+    }
+    this.toolbar.append(modeTabs, tools);
+
+    // Candidate strip with tactile paging arrows
+    this.candBar = el('div', 'cand-bar');
+    this.candPinyin = el('div', 'cand-pinyin');
+    this.candPrev = el('button', 'cand-nav hidden', '‹');
+    this.candPrev.type = 'button';
+    this.candPrev.setAttribute('aria-label', '上一页候选词');
+    this.candList = el('div', 'cand-list');
+    this.candNext = el('button', 'cand-nav hidden', '›');
+    this.candNext.type = 'button';
+    this.candNext.setAttribute('aria-label', '下一页候选词');
+    this.candMore = el('button', 'cand-more hidden', '展开');
+    this.candMore.type = 'button';
+    this.candMore.setAttribute('aria-expanded', 'false');
+    this.candBar.append(this.candPinyin, this.candPrev, this.candList, this.candNext, this.candMore);
+    this.candPanel = el('div', 'cand-panel hidden');
+
+    // Keyboard body
+    this.body = el('div', 'kb-body');
+    this.keys = el('div', 'keys');
+
+    // T9 workspace (syllable sidebar + 3x3 grid + side actions)
+    this.t9Wrap = el('div', 't9-wrap hidden');
+    this.t9SylBox = el('div', 't9-syls');
+    const t9Grid = el('div', 't9-grid');
+    this.t9SplitBtn = null;
+    for (const item of T9_KEYS) {
+      const b = el('button', 'key t9-key');
+      b.type = 'button';
+      b.append(el('span', 't9-d', item.d), el('span', 't9-sub', item.sub));
+      if (item.d === '1') this.t9SplitBtn = b;
+      this._wirePress(b, () => this._pressT9(item.d));
+      t9Grid.append(b);
+    }
+    const t9Side = el('div', 't9-side');
+    const t9Back = el('button', 'key fn');
+    t9Back.type = 'button';
+    t9Back.title = '长按连删';
+    t9Back.setAttribute('aria-label', '退格');
+    t9Back.innerHTML = ICONS.back;
+    this._wireBackspace(t9Back);
+    const t9Clear = el('button', 'key fn', '清空');
+    t9Clear.type = 'button';
+    this._wirePress(t9Clear, () => this._press('clear'));
+    const t9Space = el('button', 'key fn', '选首词');
+    t9Space.type = 'button';
+    this.t9PickBtn = t9Space;
+    this._wirePress(t9Space, () => this._press('space'));
+    t9Side.append(t9Back, t9Clear, t9Space);
+    this.t9Wrap.append(this.t9SylBox, t9Grid, t9Side);
+
+    // Handwriting workspace (clean punctuation + true square 米字格 + actions)
+    this.hw = el('div', 'hw hidden');
+    const hwLeft = el('div', 'hw-left');
+    hwLeft.append(el('div', 'hw-tip', '单字书写'));
+    const syms = el('div', 'hw-syms');
+    for (const s of HW_SYMS) {
+      const b = el('button', 'key fn hw-sym', s);
+      b.type = 'button';
+      this._wirePress(b, () => {
+        if (!this.target) return;
+        this.target.insert(s);
+        this.target.changed && this.target.changed();
+      });
+      syms.append(b);
+    }
+    hwLeft.append(syms);
+    const padWrap = el('div', 'hw-pad-wrap');
+    const canvas = document.createElement('canvas');
+    const hint = el('div', 'hw-hint', '在此书写');
+    padWrap.append(canvas, hint);
+    const hwSide = el('div', 'hw-side');
+    const hwUndo = el('button', 'key fn', '撤销一笔');
+    hwUndo.type = 'button';
+    this.hwUndoBtn = hwUndo;
+    hwUndo.addEventListener('click', () => {
+      this.strokes.pop();
+      this._redraw();
+      this._recognize();
+    });
+    const hwClear = el('button', 'key fn', '重写');
+    hwClear.type = 'button';
+    this.hwClearBtn = hwClear;
+    hwClear.addEventListener('click', () => {
+      this._clearPad();
+      this._renderCands();
+    });
+    const hwBack = el('button', 'key fn');
+    hwBack.type = 'button';
+    hwBack.setAttribute('aria-label', '退格');
+    hwBack.innerHTML = ICONS.back + '<span>退格</span>';
+    hwBack.addEventListener('click', () => {
+      if (this.strokes.length) {
+        this._clearPad();
+        this._renderCands();
+      } else this._press('back');
+    });
+    hwSide.append(hwUndo, hwClear, hwBack);
+    this.hw.append(hwLeft, padWrap, hwSide);
+    this.body.append(this.keys, this.t9Wrap, this.hw);
+
+    // Bottom action row
+    this.bottom = el('div', 'kb-bottom');
+    this.sepBtn = el('button', 'key fn kb-sep', "'");
+    this.sepBtn.type = 'button';
+    this.sepBtn.title = '分隔拼音';
+    this._wirePress(this.sepBtn, () => this._press('sep'));
+    this.spaceBtn = el('button', 'key kb-space', '空格');
+    this.spaceBtn.type = 'button';
+    this._wirePress(this.spaceBtn, () => this._press('space'));
+    this.submitBtn = el('button', 'key kb-submit');
+    this.submitBtn.type = 'button';
+    this.submitBtn.innerHTML = `<span>${this.submitLabel}</span>`;
+    this._wirePress(this.submitBtn, () => this._press('submit'));
+    this.bottom.append(this.sepBtn, this.spaceBtn, this.submitBtn);
+
+    r.append(this.toolbar, this.candBar, this.candPanel, this.body, this.bottom);
+
+    this.candList.addEventListener('scroll', () => this._updateCandNav(), { passive: true });
+    this.candPrev.addEventListener('click', () => {
+      this.candList.scrollBy({ left: -Math.max(180, this.candList.clientWidth * 0.72), behavior: 'smooth' });
+    });
+    this.candNext.addEventListener('click', () => {
+      this.candList.scrollBy({ left: Math.max(180, this.candList.clientWidth * 0.72), behavior: 'smooth' });
+    });
+    this.candMore.addEventListener('click', () => this._togglePanel());
+    this.canvas = canvas;
+    this.hwHint = hint;
+    this._bindCanvas();
+    r.addEventListener('mousedown', (e) => e.preventDefault());
+    this.setDock(this.dock);
+    this.setMode(this.mode);
+  };
+
+  Keyboard.prototype._wirePress = function (btn, fn) {
+    btn.addEventListener('pointerdown', () => btn.classList.add('pressed'));
+    const clear = () => btn.classList.remove('pressed');
+    btn.addEventListener('pointerup', clear);
+    btn.addEventListener('pointerleave', clear);
+    btn.addEventListener('pointercancel', clear);
+    btn.addEventListener('click', fn);
+  };
+
+  Keyboard.prototype._stopRepeat = function () {
+    clearTimeout(this.repeatTimer);
+    clearInterval(this.repeatInt);
+    this.repeatTimer = null;
+    this.repeatInt = null;
+  };
+
+  Keyboard.prototype._wireBackspace = function (btn) {
+    let repeated = false;
+    btn.addEventListener('pointerdown', () => {
+      btn.classList.add('pressed');
+      repeated = false;
+      this._stopRepeat();
+      this.repeatTimer = setTimeout(() => {
+        repeated = true;
+        this.repeatInt = setInterval(() => this._press('back'), 75);
+      }, 420);
+    });
+    const end = () => {
+      btn.classList.remove('pressed');
+      this._stopRepeat();
+    };
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointerleave', end);
+    btn.addEventListener('pointercancel', end);
+    btn.addEventListener('click', () => {
+      if (!repeated) this._press('back');
+    });
+  };
+
+  Keyboard.prototype.setDock = function (pos) {
+    if (!['left', 'center', 'right'].includes(pos)) return;
+    this.dock = pos;
+    this.root.classList.remove('kb-dock-left', 'kb-dock-center', 'kb-dock-right');
+    this.root.classList.add('kb-dock-' + pos);
+    if (this.dockBtns) {
+      for (const k in this.dockBtns) {
+        const on = k === pos;
+        this.dockBtns[k].classList.toggle('active', on);
+        this.dockBtns[k].setAttribute('aria-pressed', String(on));
+      }
+    }
+  };
+
+  Keyboard.prototype.setTarget = function (t) {
+    this._commitCompose(false);
+    this.target = t;
+    this._clearPad();
+    this._renderCands();
+  };
+
+  Keyboard.prototype.setSubmitLabel = function (label) {
+    this.submitLabel = label || '检索';
+    if (this.submitBtn) {
+      this.submitBtn.innerHTML = '';
+      this.submitBtn.append(el('span', null, this.submitLabel));
+    }
+  };
+
+  Keyboard.prototype.setMode = function (m) {
+    if (this.modes.indexOf(m) < 0) return;
+    this._commitCompose(false);
+    this._clearPad();
+    this.t9Locked = '';
+    this.t9Syls = [];
+    this.mode = m;
+    for (const k in this.modeBtns) {
+      const on = k === m;
+      this.modeBtns[k].classList.toggle('active', on);
+      this.modeBtns[k].setAttribute('aria-selected', String(on));
+    }
+    this.root.dataset.mode = m;
+    const usesCands = m === 'py' || m === 't9' || m === 'hw';
+    this.root.classList.toggle('no-cands', !usesCands);
+    this.sepBtn.classList.toggle('hidden', m !== 'py');
+    this.keys.classList.toggle('hidden', m === 'hw' || m === 't9');
+    this.t9Wrap.classList.toggle('hidden', m !== 't9');
+    this.hw.classList.toggle('hidden', m !== 'hw');
+    if (m === 't9') this._renderT9Syls();
+    else if (m === 'hw') requestAnimationFrame(() => this._sizeCanvas());
+    else this._renderKeys();
+    this._renderCands();
+  };
+
+  Keyboard.prototype._renderKeys = function () {
+    const layout = LAYOUTS[this.mode];
+    if (!layout) return;
+    this.keys.innerHTML = '';
+    this.keys.dataset.layout = this.mode;
+    for (const row of layout) {
+      const rowEl = el('div', 'key-row');
+      for (const item of row) {
+        const k = typeof item === 'string' ? { k: item } : item;
+        const isChar = k.k.length === 1;
+        const b = el('button', 'key' + (isChar ? '' : ' fn') + (k.k === 'shift' && this.caps ? ' on' : ''));
+        b.type = 'button';
+        if (k.icon && ICONS[k.icon]) b.innerHTML = ICONS[k.icon];
+        else {
+          let label = k.label || k.k;
+          if (isChar && this.mode === 'en' && /[a-z]/.test(k.k)) label = this.caps ? k.k.toUpperCase() : k.k;
+          b.textContent = label;
+        }
+        if (k.wide) b.style.flexGrow = k.wide;
+        if (k.k === 'back') this._wireBackspace(b);
+        else this._wirePress(b, () => this._press(k.k));
+        rowEl.append(b);
+      }
+      this.keys.append(rowEl);
+    }
+  };
+
+  Keyboard.prototype._pressT9 = function (d) {
+    if (d === '1') {
+      if (this.compose) this._pick(0);
+      return;
+    }
+    if (this.compose.length < 24) this.compose += d;
+    this.assoc = null;
+    this._updateCompose();
+  };
+
+  Keyboard.prototype._renderT9Syls = function () {
+    this.t9SylBox.innerHTML = '';
+    if (!this.compose) {
+      this.t9SylBox.append(el('div', 't9-hint', '拼音筛选'));
+      return;
+    }
+    for (const syl of this.t9Syls) {
+      const b = el('button', 't9-syl' + (this.t9Locked === syl ? ' active' : ''), syl);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        this.t9Locked = this.t9Locked === syl ? '' : syl;
+        this._updateCompose();
+      });
+      this.t9SylBox.append(b);
+    }
+    if (!this.t9Syls.length) this.t9SylBox.append(el('div', 't9-hint', '无匹配'));
+  };
+
+  Keyboard.prototype._press = function (k) {
+    const t = this.target;
+    if (!t) return;
+    if (k === 'back') {
+      if (this.compose) {
+        this.compose = this.compose.slice(0, -1);
+        if (!this.compose) this.t9Locked = '';
+        this._updateCompose();
+      } else t.backspace();
+      this.assoc = null;
+    } else if (k === 'clear') {
+      this.compose = '';
+      this.t9Locked = '';
+      this.t9Syls = [];
+      this.assoc = null;
+      this._updateCompose();
+      t.clear();
+    } else if (k === 'space') {
+      if (this.compose && this.cands.length) this._pick(0);
+      else if (this.compose && this.mode === 'py') {
+        t.insert(this.compose.replace(/'/g, ''));
+        this.compose = '';
+        this._updateCompose();
+      } else t.insert(' ');
+    } else if (k === 'submit') {
+      if (this.mode === 'hw' && this.strokes.length && this.cands.length) this._pick(0);
+      this._commitCompose(true);
+      this.assoc = null;
+      this._renderCands();
+      t.submit();
+    } else if (k === 'shift') {
+      this.caps = !this.caps;
+      this._renderKeys();
+    } else if (k === 'sep') {
+      if (this.compose && !this.compose.endsWith("'")) {
+        this.compose += "'";
+        this._updateCompose();
+      }
+    } else if (this.mode === 'py' && /^[a-z]$/.test(k)) {
+      if (this.compose.length < 30) this.compose += k;
+      this.assoc = null;
+      this._updateCompose();
+    } else {
+      t.insert(this.mode === 'en' && this.caps ? k.toUpperCase() : k);
+      this.assoc = null;
+      this._renderCands();
+    }
+    t.changed && t.changed();
+  };
+
+  Keyboard.prototype.handleKey = function (e) {
+    const key = e.key;
+    if (key === 'Backspace') this._press('back');
+    else if (key === 'Enter') this._press('submit');
+    else if (key === ' ') this._press('space');
+    else if (key === 'Escape') {
+      if (this.compose) {
+        this.compose = '';
+        this.t9Locked = '';
+        this.t9Syls = [];
+        this.assoc = null;
+        this._updateCompose();
+      } else if (this.strokes.length) {
+        this._clearPad();
+        this._renderCands();
+      } else {
+        this._press('clear');
+      }
+    } else if (this.mode === 'py' && this.compose && /^[1-9]$/.test(key)) {
+      this._pick(Number(key) - 1);
+    } else if (key.length === 1) {
+      if (this.mode === 'py' && /^[a-zA-Z']$/.test(key)) this._press(key === "'" ? 'sep' : key.toLowerCase());
+      else if (this.mode === 't9' && /^[2-9]$/.test(key)) this._pressT9(key);
+      else {
+        this.target.insert(key);
+        this.target.changed && this.target.changed();
+      }
+    } else return false;
+    return true;
+  };
+
+  Keyboard.prototype.composing = function () {
+    if (this.mode === 't9' && this.t9Locked) return this.t9Locked + '·' + this.compose;
+    return this.compose;
+  };
+
+  Keyboard.prototype._updateCompose = function () {
+    if (this.mode === 't9') {
+      const res = this.compose ? this.ime.t9Candidates(this.compose, this.t9Locked, 80) : { syllables: [], candidates: [] };
+      this.t9Syls = res.syllables;
+      this.cands = res.candidates;
+      this._renderT9Syls();
+    } else {
+      this.cands = this.compose ? this.ime.candidates(this.compose, 80) : [];
+    }
+    this._renderCands();
+    this._syncActionStates();
+    if (this.target && this.target.composeChanged) this.target.composeChanged(this.composing());
+  };
+
+  Keyboard.prototype._commitCompose = function (useCandidate) {
+    if (!this.compose) return;
+    if (useCandidate && (this.mode === 'py' || this.mode === 't9')) {
+      let guard = 0;
+      while (this.compose && guard++ < 20) {
+        const c =
+          this.mode === 't9'
+            ? this.ime.t9Candidates(this.compose, this.t9Locked, 1).candidates[0]
+            : this.ime.candidates(this.compose, 1)[0];
+        if (!c) {
+          if (this.mode === 'py') this.target && this.target.insert(this.compose.replace(/'/g, ''));
+          this.compose = '';
+          this.t9Locked = '';
+          break;
+        }
+        this.target && this.target.insert(c.word);
+        this.compose = this.compose.slice(c.consumed).replace(/^'+/, '');
+        this.t9Locked = '';
+      }
+    } else if (this.mode === 'py') {
+      this.target && this.target.insert(this.compose.replace(/'/g, ''));
+    }
+    this.compose = '';
+    this.t9Locked = '';
+    this.t9Syls = [];
+    this._updateCompose();
+  };
+
+  Keyboard.prototype._pickRaw = function () {
+    if (!this.compose || !this.target) return;
+    this.target.insert(this.compose.replace(/'/g, ''));
+    this.compose = '';
+    this.cands = [];
+    this.assoc = null;
+    this._hidePanel();
+    this._renderCands();
+    if (this.target.composeChanged) this.target.composeChanged('');
+    this.target.changed && this.target.changed();
+  };
+
+  Keyboard.prototype._pick = function (i) {
+    if (this.assoc) {
+      const w = this.assoc[i];
+      if (w == null) return;
+      this.target.insert(w);
+      this.assoc = this.ime.associate(w, 16);
+      this._renderCands();
+      this.target.changed && this.target.changed();
+      return;
+    }
+    const c = this.cands[i];
+    if (!c) return;
+    this.target.insert(c.word);
+    if (this.mode === 'hw') {
+      this._clearPad();
+      this.assoc = this.ime.associate(c.word, 16);
+      this.cands = [];
+    } else if (this.mode === 't9') {
+      this.compose = this.compose.slice(c.consumed);
+      this.t9Locked = '';
+      const res = this.compose ? this.ime.t9Candidates(this.compose, '', 80) : { syllables: [], candidates: [] };
+      this.t9Syls = res.syllables;
+      this.cands = res.candidates;
+      this._renderT9Syls();
+      this.assoc = this.compose ? null : this.ime.associate(c.word, 16);
+    } else {
+      this.compose = this.compose.slice(c.consumed).replace(/^'+/, '');
+      this.cands = this.compose ? this.ime.candidates(this.compose, 80) : [];
+      this.assoc = this.compose ? null : this.ime.associate(c.word, 16);
+    }
+    this._hidePanel();
+    this._renderCands();
+    if (this.target.composeChanged) this.target.composeChanged(this.composing());
+    this.target.changed && this.target.changed();
+  };
+
+  Keyboard.prototype._renderCands = function () {
+    const showAssoc = !this.compose && !this.strokes.length && this.assoc && this.assoc.length;
+    const words = showAssoc ? this.assoc : this.cands.map((c) => c.word);
+    const label = this.composing();
+    const topFix = !showAssoc && this.mode === 'py' && this.cands[0] && this.cands[0].corrected;
+    this.candPinyin.innerHTML = '';
+    if (label) {
+      this.candPinyin.append(document.createTextNode(label));
+      if (topFix && topFix !== label.replace(/'/g, '')) {
+        this.candPinyin.append(el('span', 'cand-fix', ` → ${topFix}`));
+      }
+    }
+    this.candPinyin.classList.toggle('hidden', !label);
+    this.candList.innerHTML = '';
+    if (!words.length && !this.compose && this.mode === 'hw') {
+      this.candList.append(el('div', 'cand-hint', '书写后选字'));
+    }
+    words.slice(0, 40).forEach((w, i) => {
+      const b = el('button', 'cand' + (i === 0 && !showAssoc ? ' first' : ''), w);
+      b.type = 'button';
+      b.addEventListener('click', () => this._pick(i));
+      this.candList.append(b);
+    });
+    if (this.mode === 'py' && this.compose) {
+      const raw = this.compose.replace(/'/g, '');
+      if (raw) {
+        const b = el('button', 'cand raw', `原词 ${raw}`);
+        b.type = 'button';
+        b.addEventListener('click', () => this._pickRaw());
+        this.candList.append(b);
+      }
+    }
+    this.candList.scrollLeft = 0;
+    const showPaging = words.length > 5;
+    this.candPrev.classList.toggle('hidden', !showPaging);
+    this.candNext.classList.toggle('hidden', !showPaging);
+    this.candMore.classList.toggle('hidden', words.length <= 5);
+    this.candBar.classList.toggle('assoc', !!showAssoc);
+    this._hidePanel();
+    this._syncActionStates();
+    if (showPaging) requestAnimationFrame(() => this._updateCandNav());
+  };
+
+  Keyboard.prototype._updateCandNav = function () {
+    const elList = this.candList;
+    if (!elList) return;
+    const maxScroll = Math.max(0, elList.scrollWidth - elList.clientWidth);
+    this.candPrev.disabled = elList.scrollLeft <= 1;
+    this.candNext.disabled = maxScroll <= 1 || elList.scrollLeft >= maxScroll - 1;
+  };
+
+  Keyboard.prototype._syncActionStates = function () {
+    const hasStrokes = this.strokes.length > 0;
+    if (this.hwUndoBtn) this.hwUndoBtn.disabled = !hasStrokes;
+    if (this.hwClearBtn) this.hwClearBtn.disabled = !hasStrokes;
+    const hasCompose = !!this.compose;
+    if (this.t9SplitBtn) this.t9SplitBtn.disabled = !hasCompose;
+    if (this.t9PickBtn) this.t9PickBtn.disabled = !hasCompose;
+  };
+
+  Keyboard.prototype._togglePanel = function () {
+    if (!this.candPanel.classList.contains('hidden')) return this._hidePanel();
+    const showAssoc = !this.compose && !this.strokes.length && this.assoc;
+    const words = showAssoc ? this.assoc : this.cands.map((c) => c.word);
+    this.candPanel.innerHTML = '';
+    words.forEach((w, i) => {
+      const b = el('button', 'cand', w);
+      b.type = 'button';
+      b.addEventListener('click', () => this._pick(i));
+      this.candPanel.append(b);
+    });
+    this.candPanel.classList.remove('hidden');
+    this.candMore.textContent = '收起';
+    this.candMore.setAttribute('aria-expanded', 'true');
+  };
+
+  Keyboard.prototype._hidePanel = function () {
+    this.candPanel.classList.add('hidden');
+    this.candMore.textContent = '展开';
+    this.candMore.setAttribute('aria-expanded', 'false');
+  };
+
+  Keyboard.prototype.reset = function () {
+    this.compose = '';
+    this.t9Locked = '';
+    this.t9Syls = [];
+    this.cands = [];
+    this.assoc = null;
+    this._clearPad();
+    if (this.modes[0] !== this.mode) this.setMode(this.modes[0]);
+    this._renderCands();
+  };
+
+  // ---------- handwriting ----------
+  Keyboard.prototype._sizeCanvas = function () {
+    const c = this.canvas;
+    const rect = c.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(rect.width * dpr);
+    c.height = Math.round(rect.height * dpr);
+    this.ctx = c.getContext('2d');
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this._redraw();
+  };
+
+  Keyboard.prototype._bindCanvas = function () {
+    const c = this.canvas;
+    let cur = null;
+    const pt = (e) => {
+      const r = c.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    };
+    c.addEventListener('pointerdown', (e) => {
+      if (!this.ctx) this._sizeCanvas();
+      try {
+        c.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      cur = [pt(e)];
+      this.strokes.push(cur);
+      this.hwHint.classList.add('hidden');
+      this.assoc = null;
+      this._redraw();
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!cur) return;
+      const p = pt(e);
+      const last = cur[cur.length - 1];
+      if (Math.abs(p[0] - last[0]) + Math.abs(p[1] - last[1]) < 2) return;
+      cur.push(p);
+      this._redraw();
+    });
+    const end = () => {
+      if (!cur) return;
+      if (cur.length === 1) cur.push([cur[0][0] + 1, cur[0][1] + 1]);
+      cur = null;
+      this._recognize();
+    };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    new ResizeObserver(() => {
+      if (this.mode === 'hw') this._sizeCanvas();
+    }).observe(c);
+  };
+
+  Keyboard.prototype._drawStroke = function (pts) {
+    const ctx = this.ctx;
+    if (!ctx || pts.length < 2) return;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#202420';
+    ctx.lineWidth = 6.5;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+      const my = (pts[i][1] + pts[i + 1][1]) / 2;
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last[0], last[1]);
+    ctx.stroke();
+  };
+
+  Keyboard.prototype._redraw = function () {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const r = this.canvas.getBoundingClientRect();
+    ctx.clearRect(0, 0, r.width, r.height);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(36, 58, 46, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    ctx.moveTo(r.width / 2, 0);
+    ctx.lineTo(r.width / 2, r.height);
+    ctx.moveTo(0, r.height / 2);
+    ctx.lineTo(r.width, r.height / 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(36, 58, 46, 0.09)';
+    ctx.setLineDash([5, 9]);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(r.width, r.height);
+    ctx.moveTo(r.width, 0);
+    ctx.lineTo(0, r.height);
+    ctx.stroke();
+    ctx.restore();
+    for (const s of this.strokes) this._drawStroke(s);
+    this._syncActionStates();
+  };
+
+  Keyboard.prototype._clearPad = function () {
+    this.strokes = [];
+    if (this.hwHint) this.hwHint.classList.remove('hidden');
+    if (this.mode === 'hw') this.cands = [];
+    this._redraw();
+  };
+
+  Keyboard.prototype._recognize = function () {
+    if (!this.strokes.length) {
+      this.cands = [];
+      this._renderCands();
+      return;
+    }
+    const m = Keyboard.matcher();
+    if (!m) return;
+    const analyzed = new HanziLookup.AnalyzedCharacter(this.strokes);
+    m.match(analyzed, 16, (matches) => {
+      this.cands = matches.map((x) => ({ word: x.character, consumed: 0 }));
+      this._renderCands();
+    });
+  };
+
+  let matcher = null;
+  Keyboard.matcher = function () {
+    if (!matcher) {
+      if (!window.HANZI_MMAH || !window.HanziLookup) return null;
+      const d = window.HANZI_MMAH;
+      HanziLookup.data.mmah = { chars: d.chars, substrokes: HanziLookup.decodeCompact(d.substrokes) };
+      matcher = new HanziLookup.Matcher('mmah');
+    }
+    return matcher;
+  };
+
+  window.Keyboard = Keyboard;
+})();

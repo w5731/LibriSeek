@@ -1,0 +1,15 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Sensitive local credentials & vendor API docs
+账密.txt
+*.docx
+*.doc
+
+# Logs & temporary files
+*.log
+*.tmp
+logs/
+.DS_Store
+Thumbs.db

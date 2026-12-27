@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' slide: data: http: https:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>LibriSeek 馆藏目录</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <button class="brand" id="brand" type="button" title="长按 3 秒或连点 5 次进入设置">
+      <svg class="brand-mark" id="brandSvg" viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.85"/>
+        <path d="M20 7.4l1.6 3.8 4.1.3-3.1 2.7 1 4L20 16l-3.6 2.2 1-4-3.1-2.7 4.1-.3z" fill="#F2C97D"/>
+        <path d="M11 22.2c3-1.1 6-.8 9 1 3-1.8 6-2.1 9-1v7.8c-3-1-6-.7-9 1-3-1.7-6-2-9-1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        <line x1="20" y1="23.2" x2="20" y2="31" stroke="currentColor" stroke-width="1.4"/>
+      </svg>
+      <img class="brand-mark brand-mark-img hidden" id="brandImg" alt="" draggable="false">
+      <span class="brand-text">
+        <span id="libName">福建师范大学附属中学图书馆</span>
+      </span>
+    </button>
+
+    <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="功能模式">
+      <button class="mode-tab active" id="modeCatalogBtn" type="button" role="tab" aria-selected="true">馆藏检索</button>
+      <button class="mode-tab" id="aiToggleBtn" type="button" role="tab" aria-selected="false">
+        <svg class="ai-spark" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path d="M12 2.5l2.1 6.1 6.1 2.1-6.1 2.1-2.1 6.1-2.1-6.1-6.1-2.1 6.1-2.1z" fill="currentColor"/>
+        </svg>
+        <span>AI 荐书</span>
+      </button>
+    </div>
+
+    <div class="top-actions">
+      <div class="doc-types" id="types" role="tablist" aria-label="文献类型">
+        <button class="doc-type" data-type="" type="button" role="tab" aria-selected="false">全部</button>
+        <button class="doc-type active" data-type="1" type="button" role="tab" aria-selected="true">图书</button>
+        <button class="doc-type" data-type="2" type="button" role="tab" aria-selected="false">期刊</button>
+      </div>
+      <button class="top-btn" id="homeBtn" type="button" aria-pressed="false">最新到馆</button>
+      <button class="top-btn subtle" id="attractBtn" type="button" title="返回待机画面">待机</button>
+    </div>
+  </header>
+
+  <section class="search-strip" id="searchStrip">
+    <div class="search-row">
+      <div class="search-wrap" id="searchWrap">
+        <div class="search-box" id="bar">
+          <div class="scope-wrap" id="scopeWrap">
+            <button class="scope-btn" id="scopeBtn" type="button" aria-haspopup="listbox" aria-expanded="false" title="切换检索范围">
+              <span id="scopeLabel">全部</span>
+              <svg class="scope-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+            <div class="scope-menu hidden" id="scopeMenu" role="listbox" aria-label="检索范围">
+              <button class="scope-opt active" data-scope="all" type="button" role="option" aria-selected="true">
+                <b>全部</b><span>智能匹配书名、作者、ISBN、索书号等</span>
+              </button>
+              <button class="scope-opt" data-scope="title" type="button" role="option" aria-selected="false">
+                <b>书名</b><span>仅检索题名关键词</span>
+              </button>
+              <button class="scope-opt" data-scope="authors" type="button" role="option" aria-selected="false">
+                <b>作者</b><span>仅检索作者 / 译者</span>
+              </button>
+              <button class="scope-opt" data-scope="standardNumber" type="button" role="option" aria-selected="false">
+                <b>ISBN</b><span>按 ISBN / ISSN 精确查找</span>
+              </button>
+              <button class="scope-opt" data-scope="classNumber" type="button" role="option" aria-selected="false">
+                <b>索书号</b><span>按中图分类号或索书号查找</span>
+              </button>
+              <button class="scope-opt" data-scope="publisher" type="button" role="option" aria-selected="false">
+                <b>出版社</b><span>仅检索出版发行单位</span>
+              </button>
+              <button class="scope-opt" data-scope="seriesTitle" type="button" role="option" aria-selected="false">
+                <b>丛书</b><span>仅检索丛书系列名</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="search-input" id="searchInput" role="combobox" aria-label="智能检索框" aria-expanded="false" aria-controls="suggestMenu" aria-readonly="true" inputmode="none" virtualkeyboardpolicy="manual">
+            <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.8" fill="none" stroke="currentColor" stroke-width="2"/>
+              <line x1="15.7" y1="15.7" x2="20.5" y2="20.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <div class="input-inner">
+              <span id="inputText"></span><span class="composing" id="composing"></span><span class="caret"></span>
+              <span class="placeholder" id="placeholder"></span>
+            </div>
+          </div>
+
+          <button class="box-clear hidden" id="clearBtn" type="button" title="清空检索词" aria-label="清空">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+            </svg>
+          </button>
+
+          <button class="box-kb" id="kbToggle" type="button" title="打开或收起屏幕键盘" aria-expanded="false" aria-controls="kb">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="5" width="20" height="14" rx="2"/>
+              <line x1="6" y1="9.5" x2="6.01" y2="9.5"/><line x1="10" y1="9.5" x2="10.01" y2="9.5"/><line x1="14" y1="9.5" x2="14.01" y2="9.5"/><line x1="18" y1="9.5" x2="18.01" y2="9.5"/>
+              <line x1="6" y1="13" x2="6.01" y2="13"/><line x1="10" y1="13" x2="14" y2="13"/><line x1="18" y1="13" x2="18.01" y2="13"/>
+            </svg>
+            <span id="kbToggleText">键盘</span>
+          </button>
+
+          <button class="box-go" id="searchBtn" type="button">检索</button>
+        </div>
+
+        <div class="suggest-menu hidden" id="suggestMenu" role="listbox" aria-label="搜索建议"></div>
+      </div>
+    </div>
+
+    <div class="progress"><div class="progress-bar hidden" id="progress"></div></div>
+  </section>
+
+  <main class="workspace no-detail" id="workspace">
+    <aside class="sidebar" id="catalogSidebar" aria-label="分类与筛选">
+      <div class="side-section open" data-sec="state">
+        <button class="side-head" type="button" aria-expanded="true">
+          <span class="side-chev">▾</span>
+          <span class="side-title">状态</span>
+          <span class="side-note">筛本页</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body">
+              <button class="facet-toggle" id="availOnlyBtn" type="button" aria-pressed="false">
+                <span class="ft-check"></span>
+                <span>仅看可借</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section open" data-sec="year" id="yearSec">
+        <div class="side-head-row">
+          <button class="side-head" type="button" aria-expanded="true">
+            <span class="side-chev">▾</span>
+            <span class="side-title">出版年</span>
+            <span class="side-note" id="yearHeaderNote">全部</span>
+          </button>
+          <button class="year-clear-pill hidden" id="yearClearBtn" type="button" title="清除出版年筛选" aria-label="清除出版年筛选"></button>
+        </div>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body year-body">
+              <div class="year-grid" id="yearFacets"></div>
+              <div class="year-custom" id="yearCustom">
+                <input class="year-input" id="yearBeginInput" type="text" readonly inputmode="none" virtualkeyboardpolicy="manual" autocomplete="off" maxlength="4" placeholder="起始年" aria-label="起始出版年">
+                <span class="year-dash" aria-hidden="true">–</span>
+                <input class="year-input" id="yearEndInput" type="text" readonly inputmode="none" virtualkeyboardpolicy="manual" autocomplete="off" maxlength="4" placeholder="结束年" aria-label="结束出版年">
+                <button class="year-apply" id="yearApplyBtn" type="button" title="应用年份范围" aria-label="应用年份范围">筛选</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section open" data-sec="clc">
+        <button class="side-head" type="button" aria-expanded="true">
+          <span class="side-chev">▾</span>
+          <span class="side-title">分类目录</span>
+          <span class="side-note">中图法</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body tree-wrap" id="clcTree"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section open hidden" data-sec="loc" id="locFacetSec">
+        <button class="side-head" type="button" aria-expanded="true">
+          <span class="side-chev">▾</span>
+          <span class="side-title">书库</span>
+          <span class="side-note">筛本页</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body facet-list" id="locFacets"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section open hidden" data-sec="author" id="authorFacetSec">
+        <button class="side-head" type="button" aria-expanded="true">
+          <span class="side-chev">▾</span>
+          <span class="side-title">作者</span>
+          <span class="side-note">本页常见</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body facet-list" id="authorFacets"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section hidden" data-sec="publisher" id="pubFacetSec">
+        <button class="side-head" type="button" aria-expanded="false">
+          <span class="side-chev">▾</span>
+          <span class="side-title">出版社</span>
+          <span class="side-note">本页常见</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body facet-list" id="pubFacets"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-section hidden" data-sec="lang" id="langFacetSec">
+        <button class="side-head" type="button" aria-expanded="false">
+          <span class="side-chev">▾</span>
+          <span class="side-title">语种</span>
+          <span class="side-note">筛本页</span>
+        </button>
+        <div class="side-collapse">
+          <div class="side-collapse-inner">
+            <div class="side-body chip-wrap" id="langFacets"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="col-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整左侧分类栏宽度" title="拖动调整宽度，双击恢复默认"></div>
+
+    <section class="catalog" id="catalogMain" aria-label="书目列表">
+      <div class="cat-bar">
+        <div class="cat-meta">
+          <div class="cat-info" id="resultsInfo">全部图书</div>
+          <button class="clear-all hidden" id="resetFiltersBtn" type="button">重置筛选</button>
+        </div>
+        <div class="cat-controls">
+          <div class="seg-group" id="sortBar" role="group" aria-label="排序方式">
+            <button class="seg active" data-sort="recommend" type="button" aria-pressed="true" title="综合匹配度、在架可借与热门复本推荐">综合推荐</button>
+            <button class="seg hidden" data-sort="relevance" type="button" aria-pressed="false" title="按关键词与分词精准匹配度排序">最相关</button>
+            <button class="seg" data-sort="available" type="button" aria-pressed="false" title="当前在架可借册数优先">优先可借</button>
+            <button class="seg" data-sort="year_desc" type="button" aria-pressed="false" title="按出版年份从新到旧">最新出版</button>
+            <button class="seg" data-sort="year_asc" type="button" aria-pressed="false" title="按出版年份从旧到新">最早出版</button>
+          </div>
+          <div class="seg-group" id="viewBar" role="group" aria-label="视图切换">
+            <button class="seg active" data-view="list" type="button" aria-pressed="true">卡片</button>
+            <button class="seg" data-view="table" type="button" aria-pressed="false">表格</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cat-scroll" id="listScroll">
+        <div class="history-wrap hidden" id="historyWrap">
+          <span class="history-label">最近搜索</span>
+          <div class="history-list" id="historyList"></div>
+        </div>
+        <ol class="rows" id="resultList"></ol>
+        <table class="catalog-table hidden" id="resultTable">
+          <thead>
+            <tr>
+              <th class="col-n">#</th>
+              <th class="col-t">题名</th>
+              <th class="col-a">作者</th>
+              <th class="col-y">年份</th>
+              <th class="col-l">书库 / 状态</th>
+              <th class="col-c">索书号</th>
+            </tr>
+          </thead>
+          <tbody id="resultTbody"></tbody>
+        </table>
+        <div class="skeleton hidden" id="skeleton"></div>
+        <div class="state hidden" id="stateBox">
+          <p class="state-title" id="stateTitle"></p>
+          <p class="state-desc" id="stateDesc"></p>
+          <button class="btn primary hidden" id="stateBtn" type="button"></button>
+        </div>
+      </div>
+
+      <div class="pager hidden" id="pager">
+        <button class="btn small" id="prevPage" type="button" aria-label="上一页">‹ 上一页</button>
+        <span class="pager-info" id="pagerInfo" aria-live="polite">1 / 1</span>
+        <button class="btn small" id="nextPage" type="button" aria-label="下一页">下一页 ›</button>
+      </div>
+    </section>
+
+    <section class="ai-studio is-empty hidden" id="aiStudio" aria-label="AI 荐书">
+      <div class="ai-toolbar hidden" id="aiToolbar">
+        <div class="ai-toolbar-right">
+          <span class="ai-engine-tag" id="aiEngineBadge"></span>
+          <button class="ai-reset-link" id="aiClearChatBtn" type="button">新对话</button>
+        </div>
+      </div>
+
+      <div class="ai-stage" id="aiStage">
+        <div class="ai-hero" id="aiWelcome">
+          <h2 class="ai-hero-title">想看什么书？告诉我</h2>
+          <p class="ai-hero-sub">描述想看的主题或书名，查找在架馆藏</p>
+        </div>
+
+        <div class="ai-thread hidden" id="aiThread" aria-live="polite"></div>
+
+        <div class="ai-composer-shell" id="aiComposerShell">
+          <div class="ai-composer" id="aiComposer">
+            <div class="ai-input" id="aiInput" role="textbox" aria-label="向 AI 提问想看的书" aria-readonly="true">
+              <svg class="ai-input-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2.5l2.1 6.1 6.1 2.1-6.1 2.1-2.1 6.1-2.1-6.1-6.1-2.1 6.1-2.1z" fill="currentColor"/>
+              </svg>
+              <div class="input-inner">
+                <span id="aiInputText"></span><span class="composing" id="aiComposing"></span><span class="caret"></span>
+                <span class="placeholder" id="aiPlaceholder">输入主题、书名，或想看的风格…</span>
+              </div>
+            </div>
+
+            <button class="box-clear hidden" id="aiInputClear" type="button" title="清空" aria-label="清空">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+              </svg>
+            </button>
+
+            <button class="box-kb" id="aiKbBtn" type="button" title="屏幕键盘" aria-expanded="false" aria-controls="kb">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="5" width="20" height="14" rx="2"/>
+                <line x1="6" y1="9.5" x2="6.01" y2="9.5"/><line x1="10" y1="9.5" x2="10.01" y2="9.5"/><line x1="14" y1="9.5" x2="14.01" y2="9.5"/><line x1="18" y1="9.5" x2="18.01" y2="9.5"/>
+                <line x1="6" y1="13" x2="6.01" y2="13"/><line x1="10" y1="13" x2="14" y2="13"/><line x1="18" y1="13" x2="18.01" y2="13"/>
+              </svg>
+              <span id="aiKbText">键盘</span>
+            </button>
+
+            <button class="box-go ai-send-btn" id="aiSendBtn" type="button">推荐</button>
+          </div>
+
+          <div class="ai-welcome-extras" id="aiWelcomeExtras">
+            <div class="ai-quick-chips" id="aiStarterGrid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="col-resizer detail-resizer is-closed" id="detailResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整书籍详情栏宽度" title="拖动调整宽度，双击恢复默认"></div>
+
+    <aside class="detail is-closed" id="detailPane" aria-label="馆藏详情" aria-hidden="true">
+      <div class="detail-scroll" id="detailBody"></div>
+    </aside>
+  </main>
+
+  <section class="kb" id="kb" aria-label="屏幕键盘"></section>
+
+  <div class="attract" id="attract">
+    <div class="slides" id="slides"></div>
+    <div class="attract-top">
+      <div class="attract-brand">
+        <svg class="brand-mark" id="attractBrandSvg" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.88"/>
+          <path d="M20 7.4l1.6 3.8 4.1.3-3.1 2.7 1 4L20 16l-3.6 2.2 1-4-3.1-2.7 4.1-.3z" fill="#F2C97D"/>
+          <path d="M11 22.2c3-1.1 6-.8 9 1 3-1.8 6-2.1 9-1v7.8c-3-1-6-.7-9 1-3-1.7-6-2-9-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          <line x1="20" y1="23.2" x2="20" y2="31" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+        <img class="brand-mark brand-mark-img hidden" id="attractBrandImg" alt="" draggable="false">
+        <div class="attract-brand-text">
+          <div class="attract-lib" id="attractBrand"></div>
+          <div class="attract-motto" id="attractMotto"></div>
+        </div>
+      </div>
+      <div class="attract-clock" id="attractClock">
+        <div class="clock-time" id="clockTime"></div>
+        <div class="clock-date" id="clockDate"></div>
+      </div>
+    </div>
+    <div class="attract-bottom">
+      <div class="attract-copy">
+        <div class="attract-title" id="attractTitle"></div>
+        <div class="attract-sub" id="attractSub"></div>
+        <div class="attract-cta-row">
+          <div class="attract-cta">
+            <span>开始查询</span>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <button class="attract-cta-ai" id="attractAiBtn" type="button">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path d="M12 2.5l2.1 6.1 6.1 2.1-6.1 2.1-2.1 6.1-2.1-6.1-6.1-2.1 6.1-2.1z" fill="currentColor"/>
+            </svg>
+            <span>AI 荐书</span>
+          </button>
+        </div>
+      </div>
+      <div class="dots" id="dots"></div>
+    </div>
+  </div>
+
+  <div class="idle hidden" id="idleToast" role="status" aria-live="polite">
+    <span><b id="idleCount">10</b> 秒后重置</span>
+    <button class="btn small" id="idleStay" type="button">继续</button>
+  </div>
+
+  <div class="overlay hidden" id="admin" role="dialog" aria-modal="true" aria-label="管理员设置"></div>
+</div>
+
+<script src="data/pinyin-dict.js"></script>
+<script src="data/hanzi-mmah.js"></script>
+<script src="lib/hanzilookup.min.js"></script>
+<script src="clc.js"></script>
+<script src="ime.js"></script>
+<script src="keyboard.js"></script>
+<script src="admin-insights.js"></script>
+<script src="admin.js"></script>
+<script src="ai.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
