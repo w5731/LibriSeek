@@ -1,0 +1,195 @@
+name: Release Windows App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.1). Leave empty to use package.json version."
+        required: false
+        type: string
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: "Create/update release as draft"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Windows Installer & Publish Release
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          $pkgVersion = (node -p "require('./package.json').version").Trim()
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME
+          } else {
+            $inputTag = "$env:INPUT_TAG".Trim()
+            if ($inputTag) {
+              $tag = $inputTag
+            } else {
+              $tag = "v$pkgVersion"
+            }
+          }
+          if (-not $tag.StartsWith("v")) {
+            $tag = "v$tag"
+          }
+          $version = $tag.TrimStart("v")
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semantic version derived from tag '$tag'"
+          }
+
+          $isPrerelease = $false
+          if ($env:INPUT_PRERELEASE -eq "true" -or $version -match '-') {
+            $isPrerelease = $true
+          }
+          $isDraft = ($env:INPUT_DRAFT -eq "true")
+
+          if ($pkgVersion -ne $version) {
+            Write-Host "::warning::package.json version ($pkgVersion) differs from tag ($version). Syncing workspace version for build."
+            npm version $version --no-git-tag-version --allow-same-version
+          }
+
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$(([string]$isPrerelease).ToLower())" >> $env:GITHUB_OUTPUT
+          "draft=$(([string]$isDraft).ToLower())" >> $env:GITHUB_OUTPUT
+          "make_latest=$(([string](-not $isPrerelease -and -not $isDraft)).ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved release tag=$tag version=$version prerelease=$isPrerelease draft=$isDraft"
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Clean dist directory
+        shell: pwsh
+        run: Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+
+      - name: Build Windows installers and portable zip
+        run: npm run release:ci
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Generate SHA256SUMS.txt and release notes
+        id: artifacts
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $files = Get-ChildItem -Path dist -File | Where-Object {
+            $_.Extension -in @(".exe", ".zip", ".blockmap", ".yml") -and $_.Name -ne "builder-debug.yml"
+          } | Sort-Object Name
+
+          if (-not ($files | Where-Object { $_.Extension -eq ".exe" })) {
+            throw "No Windows .exe installer found in dist/."
+          }
+
+          $checksumFiles = $files | Where-Object { $_.Extension -in @(".exe", ".zip", ".yml") }
+          $lines = foreach ($f in $checksumFiles) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($f.Name)"
+          }
+          $shaPath = Join-Path "dist" "SHA256SUMS.txt"
+          Set-Content -Path $shaPath -Value ($lines -join "`n") -Encoding ascii -NoNewline
+          Add-Content -Path $shaPath -Value "`n" -Encoding ascii
+
+          $rows = foreach ($f in $checksumFiles) {
+            $sizeMb = [math]::Round($f.Length / 1MB, 1)
+            $desc = switch -Wildcard ($f.Name) {
+              "*Setup*-x64.exe"  { "64 位 Windows 安装程序（推荐）" }
+              "*Setup*-ia32.exe" { "32 位 Windows 安装程序" }
+              "*Setup*.exe"      { "自动识别 32/64 位通用安装程序" }
+              "*-win-x64.zip"    { "64 位免安装绿色压缩包" }
+              "latest*.yml"      { "自动更新元数据文件" }
+              default            { "发布文件" }
+            }
+            "| ``$($f.Name)`` | $desc | ${sizeMb} MB |"
+          }
+
+          $notesLines = @(
+            "## LibriSeek $tag Windows 发布",
+            "",
+            "| 文件 | 说明 | 大小 |",
+            "| --- | --- | --- |"
+          ) + @($rows) + @(
+            "",
+            "> 安装包已包含中文安装向导、桌面快捷方式与开始菜单入口。终端管理设置内支持一键检查并下载后续版本更新。",
+            "> 校验完整性请参考附件 ``SHA256SUMS.txt``。"
+          )
+          $notes = $notesLines -join "`n"
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+          "notes_path=$notesPath" >> $env:GITHUB_OUTPUT
+
+          # Build summary
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $notes -Encoding utf8
+          Write-Host "Artifacts ready:"
+          Get-ChildItem dist -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LibriSeek ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.artifacts.outputs.notes_path }}
+          generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          draft: ${{ steps.meta.outputs.draft }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
+          files: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.blockmap
+            dist/latest*.yml
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
