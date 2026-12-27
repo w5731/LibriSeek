@@ -18,17 +18,29 @@
   - **未配置模型时**：自动使用内置本地规则与中图法匹配引擎，仅需校园内网访问 OPAC 即可开箱使用。
   - **接入大模型后**：在管理设置「AI 荐书助手」填入 DeepSeek、通义千问、硅基流动、智谱 GLM 或校园内网 Ollama 等 OpenAI 兼容接口后，启用两阶段真实大模型 RAG（先由大模型拆解提问生成检索词，再核验本馆真实书目并流式撰写推荐语），断网时自动无缝回退。
 
-## 安装
+## 安装与更新
 
-`dist/` 下的安装包：
+可直接从 GitHub Releases 下载 Windows 安装包（或绿色压缩包）：
 
 | 文件 | 适用 |
 | --- | --- |
-| `LibriSeek-Setup-1.0.0-x64.exe` | 64 位 Windows 7 SP1 及以上（常用） |
-| `LibriSeek-Setup-1.0.0-ia32.exe` | 32 位 Windows |
-| `LibriSeek-Setup-1.0.0.exe` | 自动识别 32/64 位（体积较大） |
+| `LibriSeek-Setup-<version>-x64.exe` | 64 位 Windows 7 SP1 及以上（推荐） |
+| `LibriSeek-Setup-<version>-ia32.exe` | 32 位 Windows |
+| `LibriSeek-Setup-<version>.exe` | 自动识别 32/64 位通用安装包（体积较大） |
+| `LibriSeek-<version>-win-x64.zip` | 64 位免安装绿色压缩包 |
+| `SHA256SUMS.txt` | 各构建产物的 SHA256 校验值 |
 
-安装后首次启动自动进入全屏查询界面并配置开机自启。开源仓库不包含安装包与馆内连接配置，请先在管理设置「图书馆接口」中填入馆方提供的 OPAC 服务器地址、接口账号密码及 OAuth Client ID / Secret（也可通过 `npm run dist` 自行打包安装包）。
+安装后首次启动自动进入全屏查询界面并配置开机自启。管理员可在「设置 → 保活与系统 → 软件更新」中一键检查 GitHub Releases 新版本、下载校验并升级（也可开启启动后静默检查）。
+
+开源仓库不包含安装包与馆内连接配置，请先在管理设置「图书馆接口」中填入馆方提供的 OPAC 服务器地址、接口账号密码及 OAuth Client ID / Secret（也可通过 `npm run dist` 自行打包安装包）。
+
+## GitHub Actions CI / 自动发布 Release
+
+仓库已配置两条工作流：
+- **CI (`.github/workflows/ci.yml`)**：每次推送到 `main` 或发起 Pull Request 时，在 `windows-latest` 上执行 `npm test` 并验证 `x64` Windows 打包结构。
+- **自动发布 Release (`.github/workflows/release.yml`)**：
+  - 推送 `v*` 标签（如 `npm version patch && git push --follow-tags`）时，自动在 `windows-latest` 运行测试、打包 Windows NSIS 安装包（`x64`/`ia32`/通用）与 `x64` 绿色 ZIP、生成 `latest.yml` 和 `SHA256SUMS.txt`，并自动创建或更新对应的 GitHub Release。
+  - 也可在 GitHub 仓库的 **Actions → Release Windows App → Run workflow** 中手动触发重新打包与更新指定 Release。
 
 ## 宽屏人体工学浮动键盘
 
@@ -63,10 +75,11 @@
 npm install
 npm start                # 启动应用（全屏与保活生效）
 npx electron . --dev     # 开发窗口模式（不置顶、不启动看门狗）
-npm test                 # 拼音引擎、智能检索与 AI 荐书引擎单元测试
+npm test                 # 拼音、检索、AI 荐书、统计审查与更新器单元测试
 npx electron . --shot=<截图目录> --data-dir=<临时目录>   # 自动化走查截图
 npm run dict             # 重新构建拼音与手写词库数据
-npm run dist             # 打包 Windows NSIS 安装程序到 dist/
+npm run dist             # 打包 Windows NSIS（x64/ia32）与绿色 ZIP（x64）到 dist/
+npm run dist:x64         # 仅打包 64 位 Windows NSIS 安装包
 ```
 
 ## 第三方数据许可

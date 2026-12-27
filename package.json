@@ -7,11 +7,23 @@
   "author": "FSDFZ Library",
   "license": "UNLICENSED",
   "private": true,
+  "homepage": "https://github.com/w5731/LibriSeek",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/w5731/LibriSeek.git"
+  },
+  "bugs": {
+    "url": "https://github.com/w5731/LibriSeek/issues"
+  },
   "scripts": {
     "start": "electron .",
+    "dev": "electron . --dev",
     "dict": "node scripts/build-dict.js",
-    "test": "node test/pinyin.test.js && node test/search.test.js && node test/ai.test.js && node test/analytics.test.js",
-    "dist": "electron-builder --win nsis --x64 --ia32"
+    "test": "node test/pinyin.test.js && node test/search.test.js && node test/ai.test.js && node test/analytics.test.js && node test/updater.test.js",
+    "dist": "electron-builder --win",
+    "dist:x64": "electron-builder --win nsis --x64",
+    "dist:dir": "electron-builder --win dir --x64",
+    "release:ci": "electron-builder --win --publish never"
   },
   "devDependencies": {
     "electron": "^22.3.27",
@@ -22,6 +34,13 @@
     "productName": "LibriSeek",
     "copyright": "福建师范大学附属中学图书馆",
     "electronVersion": "22.3.27",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "w5731",
+        "repo": "LibriSeek"
+      }
+    ],
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -36,17 +55,38 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "artifactName": "LibriSeek-Setup-${version}-${arch}.${ext}"
+      "artifactName": "LibriSeek-${version}-win-${arch}.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
       "perMachine": true,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "LibriSeek 图书查询",
+      "uninstallDisplayName": "LibriSeek 图书查询终端",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
+      "differentialPackage": true,
+      "language": "2052",
+      "displayLanguageSelector": false,
+      "artifactName": "LibriSeek-Setup-${version}-${arch}.${ext}",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico"
     }
