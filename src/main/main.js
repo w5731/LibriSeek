@@ -192,7 +192,9 @@ function createWindow() {
     movable: !kiosk,
     minimizable: !kiosk,
     maximizable: !kiosk,
-    skipTaskbar: kiosk,
+    // Keep skipTaskbar=false even in kiosk/fullscreen: on Windows 10/11, skipTaskbar=true removes the
+    // window from ITaskbarList so explorer.exe never demotes the taskbar (Shell_TrayWnd) behind it.
+    skipTaskbar: false,
     alwaysOnTop: kiosk || (!!config.get('alwaysOnTop') && !isDev && !shotDir),
     autoHideMenuBar: true,
     backgroundColor: '#1a241e',
@@ -213,8 +215,10 @@ function createWindow() {
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.once('ready-to-show', () => {
     if (kiosk) {
-      applyTopmost();
+      // Show the window BEFORE entering fullscreen/kiosk so Windows Shell receives the fullscreen
+      // transition on a visible HWND and demotes the taskbar behind the app.
       win.show();
+      applyTopmost();
       win.moveTop();
       win.focus();
       // Re-assert briefly after startup in case Windows shell/taskbar reclaims z-order during boot or launch
@@ -374,10 +378,13 @@ function applyTopmost() {
   try {
     win.setMenuBarVisibility(false);
     if (fsOn) {
+      if (!win.isVisible()) win.show();
       const bounds = screen.getPrimaryDisplay().bounds;
       const cur = win.getBounds();
       const boundsMismatch =
         cur.x !== bounds.x || cur.y !== bounds.y || cur.width !== bounds.width || cur.height !== bounds.height;
+      // Keep skipTaskbar=false so Windows Shell recognizes the fullscreen window and hides the taskbar behind it
+      win.setSkipTaskbar(false);
       if (!win.isFullScreen() || !win.isKiosk() || boundsMismatch) {
         // Temporarily allow resize so Windows lets Electron enter true borderless fullscreen covering the taskbar
         win.setResizable(true);
@@ -386,7 +393,6 @@ function applyTopmost() {
         if (!win.isKiosk()) win.setKiosk(true);
         win.setBounds(bounds);
       }
-      win.setSkipTaskbar(true);
       win.setMovable(false);
       win.setMinimizable(false);
       win.setMaximizable(false);
