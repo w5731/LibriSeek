@@ -24,6 +24,23 @@ contextBridge.exposeInMainWorld('api', {
   },
   log: invoke('log'),
   info: invoke('app:info'),
+  update: {
+    state: invoke('update:state'),
+    check: invoke('update:check'),
+    download: invoke('update:download'),
+    install: invoke('update:install'),
+    openRelease: invoke('update:openRelease'),
+    onProgress: (cb) => {
+      const fn = (_e, data) => cb(data);
+      ipcRenderer.on('update:progress', fn);
+      return () => ipcRenderer.removeListener('update:progress', fn);
+    },
+    onAvailable: (cb) => {
+      const fn = (_e, data) => cb(data);
+      ipcRenderer.on('update:available', fn);
+      return () => ipcRenderer.removeListener('update:available', fn);
+    },
+  },
   clipboard: {
     readText: invoke('clipboard:readText'),
     writeText: invoke('clipboard:writeText'),

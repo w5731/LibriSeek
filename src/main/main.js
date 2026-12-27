@@ -9,6 +9,7 @@ const { OpacClient } = require('./opac');
 const { SmartSearchEngine, suggest } = require('./search-engine');
 const { AiLibrarian } = require('./ai-librarian');
 const { AnalyticsStore } = require('./analytics');
+const { AppUpdater, repoFromPackageJson } = require('./updater');
 const watchdog = require('./watchdog-control');
 
 const dataArg = process.argv.find((a) => a.startsWith('--data-dir='));
@@ -20,6 +21,13 @@ const opac = new OpacClient(() => config.data);
 const searchEngine = new SmartSearchEngine(opac);
 const aiLibrarian = new AiLibrarian(opac, () => config.data);
 const analytics = new AnalyticsStore(userData);
+const updater = new AppUpdater({
+  repo: repoFromPackageJson(path.join(__dirname, '..', '..', 'package.json')),
+  currentVersion: app.getVersion(),
+  downloadDir: path.join(userData, 'updates'),
+  arch: process.arch,
+  log,
+});
 const args = process.argv.slice(1);
 const shotDir = (args.find((a) => a.startsWith('--shot=')) || '').slice(7);
 const isDev = args.includes('--dev');
@@ -116,6 +124,15 @@ function start() {
   createWindow();
   createTray();
   setInterval(guard, 1500);
+  if (config.get('autoCheckUpdate') && !shotDir) {
+    setTimeout(() => {
+      updater.check().then((res) => {
+        if (res && res.hasUpdate && win && !win.isDestroyed()) {
+          win.webContents.send('update:available', updater.getState());
+        }
+      }).catch((e) => log.warn('auto update check failed', e.message));
+    }, 15000);
+  }
 
   powerMonitor.on('unlock-screen', () => {
     log.info('screen unlocked');
@@ -927,6 +944,61 @@ ipcMain.handle(
     if (!r || r.canceled || !r.filePath) return { canceled: true };
     fs.writeFileSync(r.filePath, analytics.exportAuditCsv(filters || {}), 'utf8');
     return { canceled: false, filePath: r.filePath };
+  })
+);
+ipcMain.handle('update:state', safe(() => updater.getState()));
+ipcMain.handle(
+  'update:check',
+  safe(async (token, opts) => {
+    requireAdmin(token);
+    const info = await updater.check(opts || {});
+    return { info, state: updater.getState() };
+  })
+);
+ipcMain.handle(
+  'update:download',
+  safe(async (token) => {
+    requireAdmin(token);
+    const res = await updater.download(null, (ev) => {
+      if (win && !win.isDestroyed()) win.webContents.send('update:progress', ev);
+    });
+    return { result: res, state: updater.getState() };
+  })
+);
+ipcMain.handle(
+  'update:install',
+  safe((token, opts) => {
+    requireAdmin(token);
+    const p = opts || {};
+    const res = updater.install(null, {
+      silent: !!p.silent,
+      beforeQuit: () => {
+        quitting = true;
+        watchdog.markCleanExit(config);
+      },
+    });
+    setTimeout(() => app.quit(), 250);
+    return res;
+  })
+);
+ipcMain.handle(
+  'update:openRelease',
+  safe(async (token, url) => {
+    requireAdmin(token);
+    const target = String(url || (updater.getState().latest && updater.getState().latest.releaseUrl) || `https://github.com/${updater.repo}/releases`);
+    if (!/^https:\/\/github\.com\//i.test(target)) throw new Error('无效的发布页面地址');
+    desktopUntil = Date.now() + 10 * 60000;
+    clearTimeout(enforceTimer);
+    if (win && !win.isDestroyed()) {
+      win.setAlwaysOnTop(false);
+      win.setResizable(true);
+      if (win.isKiosk()) win.setKiosk(false);
+      if (win.isFullScreen()) win.setFullScreen(false);
+      win.setSkipTaskbar(false);
+      win.setMinimizable(true);
+    }
+    await shell.openExternal(target);
+    return true;
   })
 );
 ipcMain.handle('clipboard:readText', () => clipboard.readText() || '');

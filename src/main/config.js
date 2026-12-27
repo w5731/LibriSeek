@@ -28,6 +28,7 @@ const DEFAULTS = {
   watchdog: true,
   preventSleep: true,
   disableGpu: false,
+  autoCheckUpdate: true,
   aiEnabled: true,
   aiApiBase: '',
   aiApiKey: '',
@@ -41,7 +42,7 @@ const DEFAULTS = {
   adminHash: null,
 };
 
-const BOOL_KEYS = ['useBuiltinSlides', 'clockOnAttract', 'alwaysOnTop', 'fullscreen', 'autoStart', 'watchdog', 'preventSleep', 'disableGpu', 'aiEnabled', 'aiWebSearchEnabled'];
+const BOOL_KEYS = ['useBuiltinSlides', 'clockOnAttract', 'alwaysOnTop', 'fullscreen', 'autoStart', 'watchdog', 'preventSleep', 'disableGpu', 'autoCheckUpdate', 'aiEnabled', 'aiWebSearchEnabled'];
 const STR_KEYS = ['apiBase', 'apiUser', 'apiPassword', 'apiClientId', 'apiClientSecret', 'libraryName', 'libraryMotto', 'slideTitle', 'slideSubtitle', 'customIcon', 'locationGuide', 'aiApiBase', 'aiApiKey', 'aiModel', 'aiSystemPrompt', 'aiWebSearchProvider', 'aiWebSearchApiBase', 'aiWebSearchApiKey'];
 const VALID_WEB_SEARCH_PROVIDERS = new Set(['auto', 'bing_rss', 'bocha', 'tavily', 'zhipu', 'serper', 'searxng']);
 

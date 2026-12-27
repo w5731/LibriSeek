@@ -13,6 +13,14 @@
   let pending = null;
   let lastTouch = 0;
   let cleanupLogin = null;
+  let cleanupUpdate = null;
+
+  function teardownUpdate() {
+    if (cleanupUpdate) {
+      cleanupUpdate();
+      cleanupUpdate = null;
+    }
+  }
 
   function teardownLogin() {
     if (cleanupLogin) {
@@ -96,6 +104,7 @@
 
   function close() {
     teardownLogin();
+    teardownUpdate();
     if (!root) return;
     root.classList.add('hidden');
     root.innerHTML = '';
@@ -260,6 +269,7 @@
     ['autoStart', '开机自启', '登录系统自动启动'],
     ['watchdog', '崩溃重启', '异常退出自动拉起'],
     ['preventSleep', '屏幕常亮', '阻止自动息屏'],
+    ['autoCheckUpdate', '自动检查更新', '启动后静默检测 GitHub 新版本'],
     ['disableGpu', '软件渲染', '显卡异常时开启（重启生效）'],
   ];
 
@@ -278,7 +288,7 @@
         ['guide', '馆藏指引'],
         ['api', '图书馆接口'],
         ['ai', 'AI 荐书助手'],
-        ['kiosk', '保活与系统'],
+        ['kiosk', '保活与系统', 'update'],
         ['maintain', '密码与退出'],
       ],
     },
@@ -482,6 +492,23 @@
               <section class="admin-sec">
                 <h3>保活与运行策略</h3>
                 ${TOGGLES.map(([k, t, d]) => `<label class="switch"><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}><span class="sw"></span><span class="sw-text"><b>${t}</b><small>${d}</small></span></label>`).join('')}
+              </section>
+              <section class="admin-sec">
+                <h3>软件更新（GitHub Releases）</h3>
+                <div class="admin-update-bar">
+                  <div class="admin-update-meta">
+                    <div>当前版本：<b>v${esc(info.version)}</b> <span class="admin-update-arch">(${esc(info.arch)})</span></div>
+                    <div class="admin-update-status" role="status" aria-live="polite">点击「检查更新」获取最新版本</div>
+                  </div>
+                  <div class="admin-inline">
+                    <button class="btn small" data-a="checkUpdate" type="button">检查更新</button>
+                    <button class="btn small primary hidden" data-a="downloadUpdate" type="button">下载更新</button>
+                    <button class="btn small primary hidden" data-a="installUpdate" type="button">立即安装</button>
+                    <button class="btn small ghost" data-a="openRelease" type="button">发布页面</button>
+                  </div>
+                </div>
+                <div class="admin-update-progress hidden"><div class="admin-update-progress-fill"></div></div>
+                <div class="admin-update-notes hidden"></div>
               </section>
               <section class="admin-sec">
                 <h3>运行信息</h3>
@@ -692,6 +719,109 @@
 
     page.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => act(b.dataset.a, page)));
     if (insights) insights.onTabEnter('stats');
+
+    teardownUpdate();
+    if (api.update) {
+      const offProg = api.update.onProgress((ev) => renderUpdateProgress(page, ev));
+      const offAvail = api.update.onAvailable((st) => renderUpdateState(page, st));
+      cleanupUpdate = () => {
+        offProg && offProg();
+        offAvail && offAvail();
+      };
+      api.update.state().then((r) => {
+        if (r && r.ok && r.data) renderUpdateState(page, r.data);
+      }).catch(() => {});
+    }
+  }
+
+  function formatBytesUi(bytes) {
+    const n = Number(bytes || 0);
+    if (!n || n <= 0) return '0 B';
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderUpdateProgress(page, ev) {
+    if (!page || !page.isConnected || !ev) return;
+    const bar = page.querySelector('.admin-update-progress');
+    const fill = page.querySelector('.admin-update-progress-fill');
+    const status = page.querySelector('.admin-update-status');
+    if (!bar || !fill || !status) return;
+    if (ev.phase === 'downloading') {
+      bar.classList.remove('hidden');
+      const pct = ev.percent >= 0 ? ev.percent : 20;
+      fill.style.width = `${pct}%`;
+      status.className = 'admin-update-status';
+      status.textContent = ev.total
+        ? `正在下载安装包… ${pct}%（${formatBytesUi(ev.received)} / ${formatBytesUi(ev.total)}）`
+        : `正在下载安装包… ${formatBytesUi(ev.received)}`;
+    } else if (ev.phase === 'downloaded') {
+      bar.classList.remove('hidden');
+      fill.style.width = '100%';
+      status.className = 'admin-update-status ok';
+      status.textContent = ev.verified ? '安装包下载完成（SHA256 校验通过）' : '安装包下载完成，点击「立即安装」开始更新';
+    }
+  }
+
+  function renderUpdateState(page, st) {
+    if (!page || !page.isConnected || !st) return;
+    const status = page.querySelector('.admin-update-status');
+    const notesBox = page.querySelector('.admin-update-notes');
+    const dlBtn = page.querySelector('[data-a=downloadUpdate]');
+    const instBtn = page.querySelector('[data-a=installUpdate]');
+    const progBar = page.querySelector('.admin-update-progress');
+    const progFill = page.querySelector('.admin-update-progress-fill');
+    const badge = page.querySelector('[data-badge=update]');
+    const latest = st.latest;
+    const hasUpdate = !!(latest && latest.hasUpdate);
+    if (badge) {
+      badge.classList.toggle('hidden', !hasUpdate);
+      if (hasUpdate) badge.textContent = '新';
+    }
+    if (!status || !dlBtn || !instBtn) return;
+    dlBtn.classList.add('hidden');
+    instBtn.classList.add('hidden');
+    status.className = 'admin-update-status';
+    if (st.status === 'checking') {
+      status.textContent = '正在检查 GitHub Releases…';
+    } else if (st.status === 'downloading') {
+      status.textContent = '正在下载安装包…';
+      if (progBar) progBar.classList.remove('hidden');
+    } else if (st.status === 'downloaded' && st.downloadedPath) {
+      status.classList.add('ok');
+      status.textContent = `已下载新版本 v${st.downloadedVersion || (latest && latest.latestVersion) || ''}，点击「立即安装」退出并升级`;
+      instBtn.classList.remove('hidden');
+      if (progBar && progFill) {
+        progBar.classList.remove('hidden');
+        progFill.style.width = '100%';
+      }
+    } else if (hasUpdate) {
+      status.classList.add('ok');
+      const sizeText = latest.asset && latest.asset.size ? ` · ${formatBytesUi(latest.asset.size)}` : '';
+      status.textContent = latest.asset
+        ? `发现新版本 ${latest.tagName || 'v' + latest.latestVersion}（${latest.asset.name}${sizeText}）`
+        : `发现新版本 ${latest.tagName || 'v' + latest.latestVersion}（未匹配到当前架构安装包，请前往发布页面查看）`;
+      if (latest.asset) dlBtn.classList.remove('hidden');
+    } else if (st.status === 'upToDate' && latest) {
+      status.textContent = latest.noRelease
+        ? '当前仓库暂未发布 Release 版本'
+        : `已是最新版本（${latest.tagName || 'v' + latest.latestVersion}）`;
+    } else if (st.status === 'error' && st.lastError) {
+      status.classList.add('bad');
+      status.textContent = `更新失败：${st.lastError}`;
+    } else {
+      status.textContent = '点击「检查更新」获取最新版本';
+    }
+    if (notesBox) {
+      const notes = latest && latest.notes ? latest.notes.trim() : '';
+      if (hasUpdate && notes) {
+        notesBox.textContent = notes;
+        notesBox.classList.remove('hidden');
+      } else {
+        notesBox.textContent = '';
+        notesBox.classList.add('hidden');
+      }
+    }
   }
 
   function collect(page) {
@@ -878,6 +1008,66 @@
         renderSlides(page);
         onSaved && onSaved(Object.assign({}, cfg));
       }
+      return;
+    }
+    if (a === 'checkUpdate') {
+      const btn = page.querySelector('[data-a=checkUpdate]');
+      if (!api.update || btn.disabled) return;
+      btn.disabled = true;
+      const status = page.querySelector('.admin-update-status');
+      if (status) {
+        status.className = 'admin-update-status';
+        status.textContent = '正在检查 GitHub Releases…';
+      }
+      try {
+        const r = await api.update.check(token);
+        if (!r.ok) {
+          if (status) {
+            status.className = 'admin-update-status bad';
+            status.textContent = `检查失败：${r.message}`;
+          }
+          return;
+        }
+        renderUpdateState(page, r.data.state);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (a === 'downloadUpdate') {
+      const btn = page.querySelector('[data-a=downloadUpdate]');
+      if (!api.update || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const r = await api.update.download(token);
+        if (!r.ok) {
+          const status = page.querySelector('.admin-update-status');
+          if (status) {
+            status.className = 'admin-update-status bad';
+            status.textContent = `下载失败：${r.message}`;
+          }
+          return;
+        }
+        renderUpdateState(page, r.data.state);
+        toast(page, r.data.result && r.data.result.verified ? '下载完成，SHA256 校验通过' : '安装包下载完成');
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (a === 'installUpdate') {
+      if (!api.update) return;
+      if (!(await confirmBox(page, '即将退出当前程序并启动安装向导完成更新，是否继续？'))) return;
+      const r = await api.update.install(token, { silent: false });
+      if (!r.ok) return toast(page, r.message || '启动安装程序失败', true);
+      toast(page, '正在启动安装程序…');
+      return;
+    }
+    if (a === 'openRelease') {
+      if (!api.update) return;
+      const r = await api.update.openRelease(token);
+      if (!r.ok) return toast(page, r.message || '打开页面失败', true);
+      toast(page, '已在浏览器打开发布页面');
       return;
     }
     if (a === 'clearCache') {
