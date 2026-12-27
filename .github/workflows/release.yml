@@ -142,16 +142,20 @@ jobs:
           Add-Content -Path $shaPath -Value "`n" -Encoding ascii
 
           $rows = foreach ($f in $checksumFiles) {
-            $sizeMb = [math]::Round($f.Length / 1MB, 1)
+            $sizeText = if ($f.Length -lt 1024 * 1024) {
+              "$([math]::Round($f.Length / 1KB, 1)) KB"
+            } else {
+              "$([math]::Round($f.Length / 1MB, 1)) MB"
+            }
             $desc = switch -Wildcard ($f.Name) {
-              "*Setup*-x64.exe"  { "64 位 Windows 安装程序（推荐）" }
-              "*Setup*-ia32.exe" { "32 位 Windows 安装程序" }
-              "*Setup*.exe"      { "自动识别 32/64 位通用安装程序" }
-              "*-win-x64.zip"    { "64 位免安装绿色压缩包" }
-              "latest*.yml"      { "自动更新元数据文件" }
+              "*Setup*-x64.exe"  { "64 位 Windows 安装程序（推荐）"; break }
+              "*Setup*-ia32.exe" { "32 位 Windows 安装程序"; break }
+              "*Setup*.exe"      { "自动识别 32/64 位通用安装程序"; break }
+              "*-win-x64.zip"    { "64 位免安装绿色压缩包"; break }
+              "latest*.yml"      { "自动更新元数据文件"; break }
               default            { "发布文件" }
             }
-            "| ``$($f.Name)`` | $desc | ${sizeMb} MB |"
+            "| ``$($f.Name)`` | $desc | $sizeText |"
           }
 
           $notesLines = @(
