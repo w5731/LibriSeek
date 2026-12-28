@@ -1,7 +1,7 @@
 {
   "name": "libriseek",
   "productName": "LibriSeek",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "福建师范大学附属中学图书馆查询终端",
   "main": "src/main/main.js",
   "author": "FSDFZ Library",
