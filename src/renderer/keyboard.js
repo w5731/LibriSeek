@@ -472,6 +472,37 @@
       } else {
         this._press('clear');
       }
+    } else if (key === 'Delete') {
+      if (!this.compose && this.target && this.target.deleteForward) {
+        this.target.deleteForward();
+        this.assoc = null;
+        this._renderCands();
+        this.target.changed && this.target.changed();
+      }
+    } else if (key === 'ArrowLeft') {
+      if (!this.compose && this.target && this.target.moveCaret) {
+        this.target.moveCaret(-1);
+        this.assoc = null;
+        this._renderCands();
+      } else if (!this.compose) return false;
+    } else if (key === 'ArrowRight') {
+      if (!this.compose && this.target && this.target.moveCaret) {
+        this.target.moveCaret(1);
+        this.assoc = null;
+        this._renderCands();
+      } else if (!this.compose) return false;
+    } else if (key === 'Home') {
+      if (!this.compose && this.target && this.target.setCaret) {
+        this.target.setCaret(0);
+        this.assoc = null;
+        this._renderCands();
+      } else if (!this.compose) return false;
+    } else if (key === 'End') {
+      if (!this.compose && this.target && this.target.setCaret) {
+        this.target.setCaret(Infinity);
+        this.assoc = null;
+        this._renderCands();
+      } else if (!this.compose) return false;
     } else if (this.mode === 'py' && this.compose && /^[1-9]$/.test(key)) {
       this._pick(Number(key) - 1);
     } else if (key.length === 1) {
@@ -803,6 +834,191 @@
       matcher = new HanziLookup.Matcher('mmah');
     }
     return matcher;
+  };
+
+  function clampCaret(text, caret) {
+    const len = Array.from(String(text || '')).length;
+    if (typeof caret !== 'number' || Number.isNaN(caret)) return len;
+    if (caret <= 0) return 0;
+    if (caret >= len) return len;
+    return Math.trunc(caret);
+  }
+
+  function splitAtCaret(text, caret) {
+    const chars = Array.from(String(text || ''));
+    const pos = clampCaret(text, caret);
+    return {
+      before: chars.slice(0, pos).join(''),
+      after: chars.slice(pos).join(''),
+      caret: pos,
+      length: chars.length,
+    };
+  }
+
+  function insertAtCaret(text, caret, chunk, maxLen) {
+    const chars = Array.from(String(text || ''));
+    const pos = clampCaret(text, caret);
+    const add = Array.from(String(chunk || ''));
+    const limit = typeof maxLen === 'number' && maxLen > 0 ? maxLen : Infinity;
+    const room = Math.max(0, limit - chars.length);
+    const inserted = add.slice(0, room);
+    const next = chars.slice(0, pos).concat(inserted, chars.slice(pos)).join('');
+    return { text: next, caret: pos + inserted.length };
+  }
+
+  function backspaceAtCaret(text, caret) {
+    const chars = Array.from(String(text || ''));
+    const pos = clampCaret(text, caret);
+    if (pos <= 0) return { text: chars.join(''), caret: 0 };
+    chars.splice(pos - 1, 1);
+    return { text: chars.join(''), caret: pos - 1 };
+  }
+
+  function deleteForwardAtCaret(text, caret) {
+    const chars = Array.from(String(text || ''));
+    const pos = clampCaret(text, caret);
+    if (pos >= chars.length) return { text: chars.join(''), caret: pos };
+    chars.splice(pos, 1);
+    return { text: chars.join(''), caret: pos };
+  }
+
+  function hitTestTextSpan(spanEl, clientX) {
+    if (!spanEl) return { found: false, index: 0, count: 0 };
+    const node = spanEl.firstChild;
+    if (!node || node.nodeType !== Node.TEXT_NODE || !node.nodeValue) {
+      return { found: false, index: 0, count: 0 };
+    }
+    const chars = Array.from(node.nodeValue);
+    const range = document.createRange();
+    let utf16 = 0;
+    for (let i = 0; i < chars.length; i++) {
+      const len = chars[i].length;
+      range.setStart(node, utf16);
+      range.setEnd(node, utf16 + len);
+      const rect = range.getBoundingClientRect();
+      if (rect.width > 0 || rect.height > 0) {
+        const mid = (rect.left + rect.right) / 2;
+        if (clientX <= mid) {
+          return { found: true, index: i, count: chars.length };
+        }
+      }
+      utf16 += len;
+    }
+    return { found: false, index: chars.length, count: chars.length };
+  }
+
+  function hitTestCaret(beforeEl, composingEl, afterEl, clientX) {
+    const b = hitTestTextSpan(beforeEl, clientX);
+    if (b.found) return { zone: 'before', index: b.index };
+    if (composingEl && composingEl.textContent) {
+      const cRect = composingEl.getBoundingClientRect();
+      if (cRect.width > 0) {
+        if (clientX <= cRect.left) return { zone: 'before', index: b.count };
+        if (clientX <= cRect.right) return { zone: 'composing', index: b.count };
+      }
+    }
+    const a = hitTestTextSpan(afterEl, clientX);
+    if (a.found) return { zone: 'after', index: a.index };
+    return { zone: 'after', index: a.count };
+  }
+
+  function scrollCaretIntoView(innerEl, caretEl) {
+    if (!innerEl || !caretEl) return;
+    const innerRect = innerEl.getBoundingClientRect();
+    if (!innerRect.width) return;
+    const caretRect = caretEl.getBoundingClientRect();
+    const pad = 16;
+    if (caretRect.right > innerRect.right - pad) {
+      innerEl.scrollLeft += caretRect.right - (innerRect.right - pad);
+    } else if (caretRect.left < innerRect.left + pad) {
+      innerEl.scrollLeft -= (innerRect.left + pad) - caretRect.left;
+    }
+  }
+
+  function restartCaretBlink(caretEl) {
+    if (!caretEl) return;
+    caretEl.style.animation = 'none';
+    void caretEl.offsetWidth;
+    caretEl.style.animation = '';
+  }
+
+  function bindCaretPointer(inputEl, opts) {
+    if (!inputEl) return;
+    let dragging = false;
+    let dragPointerId = null;
+    let handledPointerDown = false;
+
+    const applyClientX = (clientX) => {
+      const hit = hitTestCaret(
+        opts.getBeforeEl(),
+        opts.getComposingEl(),
+        opts.getAfterEl(),
+        clientX
+      );
+      if (hit.zone === 'composing') return;
+      const kb = opts.getKb ? opts.getKb() : null;
+      if (kb && kb.composing()) {
+        kb._commitCompose(true);
+      }
+      if (hit.zone === 'before') {
+        opts.setCaret(hit.index);
+      } else {
+        opts.setCaret(opts.getCaret() + hit.index);
+      }
+      if (kb) {
+        kb.assoc = null;
+        kb._renderCands();
+      }
+    };
+
+    inputEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      opts.onPointerDown && opts.onPointerDown(e);
+      dragging = true;
+      dragPointerId = e.pointerId;
+      handledPointerDown = true;
+      try {
+        inputEl.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      applyClientX(e.clientX);
+    });
+
+    inputEl.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== dragPointerId) return;
+      applyClientX(e.clientX);
+    });
+
+    const endDrag = (e) => {
+      if (!dragging || e.pointerId !== dragPointerId) return;
+      dragging = false;
+      dragPointerId = null;
+      try {
+        inputEl.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    inputEl.addEventListener('pointerup', endDrag);
+    inputEl.addEventListener('pointercancel', endDrag);
+
+    inputEl.addEventListener('click', (e) => {
+      if (!handledPointerDown && (e.clientX !== 0 || e.clientY !== 0)) {
+        opts.onPointerDown && opts.onPointerDown(e);
+        applyClientX(e.clientX);
+      }
+      handledPointerDown = false;
+      opts.onActivate && opts.onActivate(e);
+    });
+  }
+
+  Keyboard.caret = {
+    clamp: clampCaret,
+    split: splitAtCaret,
+    insert: insertAtCaret,
+    backspace: backspaceAtCaret,
+    deleteForward: deleteForwardAtCaret,
+    hitTest: hitTestCaret,
+    scrollIntoView: scrollCaretIntoView,
+    restartBlink: restartCaretBlink,
+    bindPointer: bindCaretPointer,
   };
 
   window.Keyboard = Keyboard;

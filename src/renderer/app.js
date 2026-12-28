@@ -45,6 +45,7 @@
     view: 'list', // 'list' | 'table'
     detailTab: 'holdings', // 'holdings' | 'info'
     text: '',
+    caret: 0,
     // Primary filters (mutually exclusive: 'latest' vs search 'kw')
     latest: false,
     kw: '',
@@ -533,7 +534,8 @@
 
   function suggestQueryText() {
     const composeTop = kb && kb.composing() && kb.cands && kb.cands[0] ? kb.cands[0].word : '';
-    return (state.text + composeTop).trim();
+    const parts = Keyboard.caret.split(state.text, state.caret);
+    return (parts.before + composeTop + parts.after).trim();
   }
 
   async function refreshSuggest() {
@@ -565,7 +567,7 @@
   function applySuggestion(item) {
     if (!item) return;
     if (kb) kb.reset();
-    state.text = item.text;
+    setSearchText(item.text);
     if (item.scope && SCOPES[item.scope]) state.scope = item.scope;
     else if (state.scope !== 'all') state.scope = 'all';
     closeSuggest();
@@ -1100,7 +1102,7 @@
       const b = el('button', 'hist-chip', h.kw);
       b.type = 'button';
       b.addEventListener('click', () => {
-        state.text = h.kw;
+        setSearchText(h.kw);
         setScope(h.scope || 'all', false);
         submitSearch();
       });
@@ -1131,7 +1133,7 @@
     state.latest = false;
     state.scope = 'all';
     state.kwScope = 'all';
-    state.text = '';
+    setSearchText('', 0);
     state.kw = '';
     state.parsed = null;
     state.classCode = '';
@@ -1174,7 +1176,7 @@
       blurYearInput(false);
       state.sortMode = 'year_desc';
       if (kb) kb.reset();
-      state.text = '';
+      setSearchText('', 0);
       state.kw = '';
       state.parsed = null;
       closeSuggest();
@@ -1188,21 +1190,50 @@
   }
 
   // ---------- input ----------
+  function setSearchText(nextText, nextCaret) {
+    const str = String(nextText == null ? '' : nextText);
+    state.text = str;
+    state.caret = Keyboard.caret.clamp(str, nextCaret);
+  }
+
   const searchTarget = {
     insert(s) {
-      state.text = (state.text + s).slice(0, 60);
-      renderInput();
+      const res = Keyboard.caret.insert(state.text, state.caret, s, 60);
+      state.text = res.text;
+      state.caret = res.caret;
+      renderInput(true);
       scheduleSuggest();
     },
     backspace() {
-      state.text = Array.from(state.text).slice(0, -1).join('');
-      renderInput();
+      const res = Keyboard.caret.backspace(state.text, state.caret);
+      state.text = res.text;
+      state.caret = res.caret;
+      renderInput(true);
+      scheduleSuggest();
+    },
+    deleteForward() {
+      const res = Keyboard.caret.deleteForward(state.text, state.caret);
+      state.text = res.text;
+      state.caret = res.caret;
+      renderInput(true);
       scheduleSuggest();
     },
     clear() {
-      state.text = '';
-      renderInput();
+      setSearchText('', 0);
+      renderInput(true);
       scheduleSuggest();
+    },
+    setCaret(pos) {
+      const next = Keyboard.caret.clamp(state.text, pos);
+      if (next !== state.caret) {
+        state.caret = next;
+        renderInput(true);
+      } else {
+        Keyboard.caret.restartBlink($('inputCaret'));
+      }
+    },
+    moveCaret(delta) {
+      this.setCaret(state.caret + delta);
     },
     submit() {
       if (state.suggestOpen && state.suggestIndex >= 0 && state.suggestItems[state.suggestIndex]) {
@@ -1212,18 +1243,26 @@
       submitSearch();
     },
     composeChanged() {
-      renderInput();
+      renderInput(true);
       scheduleSuggest();
     },
   };
 
-  function renderInput() {
+  function renderInput(restartBlink) {
     const compose = kb ? kb.composing() : '';
-    $('inputText').textContent = state.text;
+    const parts = Keyboard.caret.split(state.text, state.caret);
+    state.caret = parts.caret;
+    $('inputText').textContent = parts.before;
     $('composing').textContent = compose;
+    $('inputTextAfter').textContent = parts.after;
     $('placeholder').textContent = (SCOPES[state.scope] || SCOPES.all).placeholder;
     $('placeholder').classList.toggle('hidden', !!(state.text || compose));
     $('clearBtn').classList.toggle('hidden', !(state.text || compose));
+    const inner = $('searchInputInner');
+    const caretEl = $('inputCaret');
+    if (!(state.text || compose) && inner) inner.scrollLeft = 0;
+    else Keyboard.caret.scrollIntoView(inner, caretEl);
+    if (restartBlink) Keyboard.caret.restartBlink(caretEl);
   }
 
   function setType(type, silent) {
@@ -1889,7 +1928,7 @@
 
   function jumpToSearch(scope, value) {
     if (state.aiMode && window.LibriAI) window.LibriAI.close();
-    state.text = value;
+    setSearchText(value);
     state.classCode = '';
     state.yearRange = '';
     state.yearBegin = '';
@@ -2166,7 +2205,7 @@
     state.latest = false;
     state.scope = 'all';
     state.kwScope = 'all';
-    state.text = '';
+    setSearchText('', 0);
     state.kw = '';
     state.parsed = null;
     state.classCode = '';
@@ -2304,10 +2343,19 @@
       if (next) openSuggest();
       else closeSuggest();
     });
-    $('searchInput').addEventListener('click', () => {
-      blurYearInput(false);
-      setKeyboard(true);
-      openSuggest();
+    Keyboard.caret.bindPointer($('searchInput'), {
+      getBeforeEl: () => $('inputText'),
+      getComposingEl: () => $('composing'),
+      getAfterEl: () => $('inputTextAfter'),
+      getKb: () => (state.yearInputFocus ? null : kb),
+      getCaret: () => state.caret,
+      setCaret: (pos) => searchTarget.setCaret(pos),
+      onPointerDown: () => blurYearInput(false),
+      onActivate: () => {
+        blurYearInput(false);
+        setKeyboard(true);
+        openSuggest();
+      },
     });
     $('searchBtn').addEventListener('click', () => {
       blurYearInput(false);
@@ -2316,7 +2364,7 @@
     });
     $('clearBtn').addEventListener('click', () => {
       if (kb) kb.reset();
-      state.text = '';
+      setSearchText('', 0);
       state.kw = '';
       state.parsed = null;
       if (state.sortMode === 'relevance') state.sortMode = 'recommend';

@@ -22,6 +22,7 @@
     enabled: true,
     engineLabel: '馆藏规则引擎',
     text: '',
+    caret: 0,
     sessionId: null,
     messages: [],
     busy: false,
@@ -39,24 +40,52 @@
     return e;
   }
 
+  function setAiText(nextText, nextCaret) {
+    const str = String(nextText == null ? '' : nextText);
+    st.text = str;
+    st.caret = Keyboard.caret.clamp(str, nextCaret);
+  }
+
   const inputTarget = {
     insert(s) {
-      st.text = (st.text + s).slice(0, 120);
-      renderComposer();
+      const res = Keyboard.caret.insert(st.text, st.caret, s, 120);
+      st.text = res.text;
+      st.caret = res.caret;
+      renderComposer(true);
     },
     backspace() {
-      st.text = Array.from(st.text).slice(0, -1).join('');
-      renderComposer();
+      const res = Keyboard.caret.backspace(st.text, st.caret);
+      st.text = res.text;
+      st.caret = res.caret;
+      renderComposer(true);
+    },
+    deleteForward() {
+      const res = Keyboard.caret.deleteForward(st.text, st.caret);
+      st.text = res.text;
+      st.caret = res.caret;
+      renderComposer(true);
     },
     clear() {
-      st.text = '';
-      renderComposer();
+      setAiText('', 0);
+      renderComposer(true);
+    },
+    setCaret(pos) {
+      const next = Keyboard.caret.clamp(st.text, pos);
+      if (next !== st.caret) {
+        st.caret = next;
+        renderComposer(true);
+      } else {
+        Keyboard.caret.restartBlink($('aiCaret'));
+      }
+    },
+    moveCaret(delta) {
+      this.setCaret(st.caret + delta);
     },
     submit() {
       submitPrompt();
     },
     composeChanged() {
-      renderComposer();
+      renderComposer(true);
     },
   };
 
@@ -133,7 +162,7 @@
       st.activeReqId = null;
     }
     st.busy = false;
-    st.text = '';
+    setAiText('', 0);
     st.sessionId = null;
     st.messages = [];
     st.selectedBiblioId = null;
@@ -227,13 +256,21 @@
     updateEmptyKbLift(active);
   }
 
-  function renderComposer() {
+  function renderComposer(restartBlink) {
     const kb = hooks && hooks.getKb ? hooks.getKb() : null;
     const compose = st.open && kb ? kb.composing() : '';
-    $('aiInputText').textContent = st.text;
+    const parts = Keyboard.caret.split(st.text, st.caret);
+    st.caret = parts.caret;
+    $('aiInputText').textContent = parts.before;
     $('aiComposing').textContent = compose;
+    $('aiInputTextAfter').textContent = parts.after;
     $('aiPlaceholder').classList.toggle('hidden', !!(st.text || compose));
     $('aiInputClear').classList.toggle('hidden', !(st.text || compose) || st.busy);
+    const inner = $('aiInputInner');
+    const caretEl = $('aiCaret');
+    if (!(st.text || compose) && inner) inner.scrollLeft = 0;
+    else Keyboard.caret.scrollIntoView(inner, caretEl);
+    if (restartBlink) Keyboard.caret.restartBlink(caretEl);
     const sendBtn = $('aiSendBtn');
     if (st.busy) {
       sendBtn.textContent = '停止';
@@ -287,7 +324,7 @@
       comp._nudgeTimer = setTimeout(comp._nudgeEnd, 350);
       return;
     }
-    st.text = '';
+    setAiText('', 0);
     if (kb) kb.reset();
     if (hooks) hooks.setKeyboard(false);
     renderComposer();
@@ -800,13 +837,21 @@
     $('aiToggleBtn').addEventListener('click', () => open());
     $('aiClearChatBtn').addEventListener('click', () => resetSession(true));
 
-    $('aiInput').addEventListener('click', () => hooks && hooks.setKeyboard(true));
+    Keyboard.caret.bindPointer($('aiInput'), {
+      getBeforeEl: () => $('aiInputText'),
+      getComposingEl: () => $('aiComposing'),
+      getAfterEl: () => $('aiInputTextAfter'),
+      getKb: () => (hooks && hooks.getKb ? hooks.getKb() : null),
+      getCaret: () => st.caret,
+      setCaret: (pos) => inputTarget.setCaret(pos),
+      onActivate: () => hooks && hooks.setKeyboard(true),
+    });
     $('aiKbBtn').addEventListener('click', () => hooks && hooks.setKeyboard(!hooks.isKbOpen()));
     $('aiInputClear').addEventListener('click', () => {
       const kb = hooks && hooks.getKb ? hooks.getKb() : null;
       if (kb) kb.reset();
-      st.text = '';
-      renderComposer();
+      setAiText('', 0);
+      renderComposer(true);
     });
     $('aiSendBtn').addEventListener('click', () => submitPrompt());
     window.addEventListener('resize', () => updateEmptyKbLift());

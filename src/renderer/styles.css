@@ -253,11 +253,13 @@ mark.hl {
 }
 .search-ico { flex: none; width: calc(var(--u) * 1.12); height: calc(var(--u) * 1.12); color: var(--ink3); }
 .search-box.focused .search-ico { color: var(--primary); }
-.input-inner { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; font-size: calc(var(--u) * 1.06); white-space: pre; overflow: hidden; }
+.input-inner { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; padding: 0 2px; font-size: calc(var(--u) * 1.06); white-space: pre; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.input-inner::-webkit-scrollbar { display: none; }
+.input-inner > span:not(.placeholder) { flex: none; }
 .composing { color: var(--primary); text-decoration: underline; text-decoration-color: var(--brass); text-underline-offset: 4px; }
-.caret { flex: none; width: 2px; height: calc(var(--u) * 1.25); margin-left: 1px; background: var(--primary); border-radius: 2px; animation: blink 1.1s steps(1) infinite; }
+.caret { flex: none; width: 2px; height: calc(var(--u) * 1.25); margin: 0 -1px; position: relative; z-index: 1; pointer-events: none; background: var(--primary); border-radius: 2px; animation: blink 1.1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-.placeholder { position: absolute; left: 0; right: 0; color: var(--ink3); pointer-events: none; font-size: calc(var(--u) * 0.88); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.placeholder { position: absolute; left: 2px; right: 2px; color: var(--ink3); pointer-events: none; font-size: calc(var(--u) * 0.88); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .box-clear {
   flex: none;
