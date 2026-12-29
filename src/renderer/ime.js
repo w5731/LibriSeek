@@ -17,7 +17,7 @@
   'use strict';
 
   const INITIALS2 = ['zh', 'ch', 'sh'];
-  const MAX_TOKENS = 10;
+  const MAX_TOKENS = 24;
   const MAX_SEGMENTATIONS = 24;
 
   const T9_MAP = {
@@ -275,24 +275,127 @@
       }
     }
 
+    // Beam-DP segmentation for long chunks (> 14 letters) so long sentences never hit DFS cap
+    function beamSegmentChunk(chunk) {
+      const L = chunk.length;
+      const BEAM = 10;
+      const dp = new Array(L + 1);
+      dp[0] = [{ seg: [], score: 0 }];
+      for (let pos = 0; pos < L; pos++) {
+        const states = dp[pos];
+        if (!states || !states.length) continue;
+        const cands = [];
+        let matched = false;
+        for (let len = Math.min(6, L - pos); len >= 1; len--) {
+          const piece = chunk.slice(pos, pos + len);
+          const isLast = pos + len === L;
+          if (sylSet.has(piece)) {
+            matched = true;
+            const isSynth = allowFuzzyAliases && !self.syllables.has(piece);
+            cands.push({ tok: { t: piece, full: true, synth: isSynth }, len, cost: 2 + (isSynth ? 1.5 : 0) });
+          } else if (isLast && preSet.has(piece)) {
+            matched = true;
+            cands.push({ tok: { t: piece, full: false, synth: false }, len, cost: 5 });
+          }
+        }
+        const two = chunk.slice(pos, pos + 2);
+        if (INITIALS2.indexOf(two) >= 0) {
+          cands.push({ tok: { t: two, full: false, synth: false }, len: 2, cost: 5 });
+        }
+        const one = chunk[pos];
+        if ((!matched || 'aeiouv'.indexOf(one) < 0) && preSet.has(one)) {
+          cands.push({ tok: { t: one, full: false, synth: false }, len: 1, cost: 5 });
+        }
+        for (let s = 0; s < states.length; s++) {
+          const st = states[s];
+          if (st.seg.length >= MAX_TOKENS) continue;
+          for (let c = 0; c < cands.length; c++) {
+            const cand = cands[c];
+            const nextPos = pos + cand.len;
+            const nextCost = st.score + cand.cost;
+            let bucket = dp[nextPos];
+            if (!bucket) dp[nextPos] = bucket = [];
+            bucket.push({ seg: st.seg.concat(cand.tok), score: nextCost });
+          }
+        }
+        for (let k = pos + 1; k <= Math.min(L, pos + 6); k++) {
+          if (dp[k] && dp[k].length > BEAM * 2) {
+            dp[k].sort((a, b) => a.score - b.score);
+            dp[k].length = BEAM;
+          }
+        }
+      }
+      const fin = dp[L] || [];
+      fin.sort((a, b) => a.score - b.score);
+      const out = [];
+      const seen = new Set();
+      for (let i = 0; i < fin.length && out.length < MAX_SEGMENTATIONS; i++) {
+        const key = fin[i].seg.map((x) => x.t).join("'");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(fin[i].seg);
+      }
+      return out;
+    }
+
     let combos = [[]];
     for (const chunk of chunks) {
-      const segs = [];
-      walkChunk(chunk, 0, [], segs);
+      let segs;
+      if (chunk.length > 14) {
+        segs = beamSegmentChunk(chunk);
+      } else {
+        segs = [];
+        walkChunk(chunk, 0, [], segs);
+        segs.sort(segCompare);
+      }
       if (!segs.length) return [];
-      segs.sort(segCompare);
       const next = [];
       for (const c of combos) {
         for (const s of segs.slice(0, MAX_SEGMENTATIONS)) {
+          if (c.length + s.length > MAX_TOKENS) continue;
           next.push(c.concat(s.map((tok, i) => (i === 0 && c.length ? Object.assign({}, tok, { sep: true }) : tok))));
           if (next.length >= MAX_SEGMENTATIONS * 2) break;
         }
       }
+      if (!next.length) return [];
       combos = next;
     }
     combos.sort(segCompare);
     for (const c of combos.slice(0, MAX_SEGMENTATIONS)) results.push(c);
     return results;
+  };
+
+  // Describe best segmentation with exact character offsets in rawInput (for interactive UI splitting).
+  PinyinIME.prototype.describeSegmentation = function (rawInput) {
+    const input = String(rawInput || '').toLowerCase().replace(/[^a-z']/g, '');
+    if (!input) return { tokens: [], formatted: '', broken: 0 };
+    const segs = this.segment(input, this.fuzzyEnabled);
+    const top = segs[0] || [];
+    const tokens = [];
+    let cursor = 0;
+    for (let i = 0; i < top.length; i++) {
+      let manualBefore = false;
+      while (cursor < input.length && input[cursor] === "'") {
+        manualBefore = true;
+        cursor++;
+      }
+      const start = cursor;
+      const len = top[i].t.length;
+      cursor += len;
+      let manualAfter = false;
+      if (cursor < input.length && input[cursor] === "'") manualAfter = true;
+      tokens.push({
+        t: top[i].t,
+        full: !!top[i].full,
+        synth: !!top[i].synth,
+        start,
+        end: start + len,
+        manualBefore,
+        manualAfter,
+      });
+    }
+    const formatted = tokens.map((x) => x.t).join("'");
+    return { tokens, formatted, broken: segBrokenCount(top) };
   };
 
   function segScore(seg) {
@@ -388,41 +491,70 @@
     return n;
   }
 
-  // Best full-coverage sentence using dynamic programming over one segmentation.
-  PinyinIME.prototype._sentence = function (tokens, useFuzzy) {
+  // Best full-coverage sentence with quality metrics using dynamic programming over one segmentation.
+  PinyinIME.prototype._sentenceInfo = function (tokens, useFuzzy) {
     const n = tokens.length;
+    if (!n) return null;
     const best = new Array(n + 1).fill(null);
-    best[0] = { score: 0, text: '' };
+    best[0] = { score: 0, text: '', wordCount: 0, singleCount: 0, fuzzyCount: 0 };
     for (let i = 0; i < n; i++) {
       if (!best[i]) continue;
       for (let len = 1; len <= Math.min(this.maxWord, n - i); len++) {
-        let found = this._lookup(tokens, i, len, 1)[0];
-        let fuzzyPenalty = 0;
-        if (!found && useFuzzy) {
+        const exact = this._lookup(tokens, i, len, 1)[0];
+        let bestCand = null;
+        let bestStep = -Infinity;
+        let bestFuzzy = 0;
+
+        if (exact) {
+          const step = Math.log(exact.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2);
+          bestCand = exact;
+          bestStep = step;
+        }
+        if (useFuzzy) {
           const fh = this._lookupFuzzy(tokens, i, len, 1)[0];
-          if (fh) {
-            found = fh.entry;
-            fuzzyPenalty = fh.fuzzyCount * 4.5;
+          if (fh && fh.entry) {
+            const fPen = fh.fuzzyCount * (len > 1 ? 2.6 : 4.2);
+            const fStep = Math.log(fh.entry.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2) - fPen;
+            if (fStep > bestStep) {
+              bestCand = fh.entry;
+              bestStep = fStep;
+              bestFuzzy = fh.fuzzyCount;
+            }
           }
         }
-        if (!found) continue;
-        const score = best[i].score + Math.log(found.w + 1) - 20 - fuzzyPenalty;
+        if (!bestCand) continue;
+        const score = best[i].score + bestStep;
         if (!best[i + len] || best[i + len].score < score) {
-          best[i + len] = { score: score, text: best[i].text + found.word };
+          best[i + len] = {
+            score,
+            text: best[i].text + bestCand.word,
+            wordCount: best[i].wordCount + 1,
+            singleCount: best[i].singleCount + (len === 1 ? 1 : 0),
+            fuzzyCount: best[i].fuzzyCount + bestFuzzy,
+          };
         }
       }
     }
-    return best[n] ? best[n].text : null;
+    if (!best[n]) return null;
+    const res = best[n];
+    res.avgWordLen = n / Math.max(1, res.wordCount);
+    return res;
+  };
+
+  PinyinIME.prototype._sentence = function (tokens, useFuzzy) {
+    const info = this._sentenceInfo(tokens, useFuzzy);
+    return info ? info.text : null;
   };
 
   // Evaluate whole-input dictionary matches from precomputed segmentations.
-  PinyinIME.prototype._scoreSegs = function (segs, allowFuzzy) {
+  PinyinIME.prototype._scoreSegs = function (segs, allowFuzzy, singleLimit) {
     if (!segs || !segs.length) return { segs: [], whole: [], exactWhole: [], top: null };
     const top = segs[0];
     const exactWhole = [];
     const fuzzyWhole = [];
     const seenExact = new Map();
     const seenFuzzy = new Map();
+    const singleCap = Math.max(singleLimit || 120, 900);
 
     for (const seg of segs) {
       if (seg.length > this.maxWord) continue;
@@ -430,7 +562,8 @@
       for (const t of seg) if (!t.full) partial++;
       const partialPen = Math.pow(0.35, partial);
 
-      const exactHits = this._lookup(seg, 0, seg.length, 20);
+      const exactCap = seg.length === 1 ? singleCap : 28;
+      const exactHits = this._lookup(seg, 0, seg.length, exactCap);
       for (const e of exactHits) {
         const s = e.w * partialPen;
         if (!seenExact.has(e.word) || s > seenExact.get(e.word)) {
@@ -439,7 +572,8 @@
       }
 
       if (allowFuzzy) {
-        const fuzzyHits = this._lookupFuzzy(seg, 0, seg.length, 16);
+        const fuzzyCap = seg.length === 1 ? 64 : 18;
+        const fuzzyHits = this._lookupFuzzy(seg, 0, seg.length, fuzzyCap);
         for (const fh of fuzzyHits) {
           if (fh.fuzzyCount === 0) continue; // already counted as exact
           const basePen = seg.length === 1 ? 0.035 : Math.pow(0.18, fh.fuzzyCount);
@@ -451,25 +585,40 @@
       }
     }
 
+    for (const [word, s] of seenFuzzy.entries()) {
+      const exactS = seenExact.get(word);
+      if (exactS == null) {
+        fuzzyWhole.push({ word, s, fuzzy: true });
+      } else if (s > exactS * 2) {
+        // e.g. 绿 has a rare exact reading "lu" (绿林) and a much more frequent fuzzy reading "lv"
+        seenExact.delete(word);
+        fuzzyWhole.push({ word, s, fuzzy: true });
+      }
+    }
+    exactWhole.length = 0;
     for (const [word, s] of seenExact.entries()) exactWhole.push({ word, s, fuzzy: false });
     exactWhole.sort((a, b) => b.s - a.s);
-
-    for (const [word, s] of seenFuzzy.entries()) {
-      if (!seenExact.has(word)) fuzzyWhole.push({ word, s, fuzzy: true });
-    }
     fuzzyWhole.sort((a, b) => b.s - a.s);
 
     let whole;
     if (top.length === 1) {
-      whole = exactWhole.concat(fuzzyWhole);
+      // Keep top frequent exact chars first, weave in top high-frequency fuzzy chars (e.g. lu -> 绿/女/如),
+      // then preserve ALL remaining exact & rare 41448 characters so no character is ever truncated.
+      const headCount = Math.min(exactWhole.length, 20);
+      const headExact = exactWhole.slice(0, headCount);
+      const tailExact = exactWhole.slice(headCount);
+      const topFuzzy = fuzzyWhole.filter((f) => f.s >= 800).slice(0, 10);
+      const topFuzzySet = new Set(topFuzzy.map((f) => f.word));
+      const restFuzzy = fuzzyWhole.filter((f) => !topFuzzySet.has(f.word));
+      whole = headExact.concat(topFuzzy, tailExact, restFuzzy);
     } else {
       whole = exactWhole.concat(fuzzyWhole).sort((a, b) => b.s - a.s);
     }
     return { segs, whole, exactWhole, top };
   };
 
-  PinyinIME.prototype._scoreWholeString = function (str, allowFuzzy) {
-    return this._scoreSegs(this.segment(str, allowFuzzy), allowFuzzy);
+  PinyinIME.prototype._scoreWholeString = function (str, allowFuzzy, singleLimit) {
+    return this._scoreSegs(this.segment(str, allowFuzzy), allowFuzzy, singleLimit);
   };
 
   // Fast heuristic to tell how "broken" a segmentation is (count of partial non-final fragments)
@@ -486,7 +635,7 @@
   PinyinIME.prototype._generateRepairs = function (input, topSeg) {
     const clean = input.replace(/'/g, '');
     const L = clean.length;
-    if (L < 3 || L > 22) return [];
+    if (L < 3 || L > 48) return [];
 
     const repairs = []; // { str, mult }
     const seen = new Set([clean]);
@@ -496,10 +645,43 @@
       repairs.push({ str: s, mult });
     };
 
+    // Find error-prone character positions from broken tokens in topSeg first so long sentences focus edits precisely
+    const hotPositions = new Set();
+    const brokenPositions = new Set();
+    if (topSeg && topSeg.length) {
+      let pos = 0;
+      for (let ti = 0; ti < topSeg.length; ti++) {
+        const tok = topSeg[ti];
+        const tLen = tok.t.length;
+        if (!tok.full || tok.synth) {
+          for (let p = Math.max(0, pos - 2); p < Math.min(L, pos + tLen + 4); p++) {
+            hotPositions.add(p);
+            if (!tok.full && ti < topSeg.length - 1) brokenPositions.add(p);
+          }
+        }
+        pos += tLen;
+      }
+      if (hotPositions.size === 0 && L <= 22) {
+        let p2 = 0;
+        for (let ti = 0; ti < topSeg.length; ti++) {
+          const t = topSeg[ti].t;
+          for (let k = 0; k < t.length; k++) {
+            if ('aeiouv'.indexOf(t[k]) >= 0) {
+              hotPositions.add(p2 + k);
+              if (p2 + k + 1 <= L) hotPositions.add(p2 + k + 1);
+            }
+          }
+          p2 += t.length;
+        }
+      }
+    }
+    if (L <= 9) {
+      for (let i = 0; i < L; i++) hotPositions.add(i);
+    }
+
     // Tier A1: Collapse accidental double-taps (ssanti -> santi, santtii -> santi, zhonngguo -> zhongguo)
     if (/([a-z])\1/.test(clean)) {
       addRepair(clean.replace(/([a-z])\1+/g, '$1'), 0.42);
-      // Also try collapsing each single doubled pair individually (in case one pair is a real boundary like "daan")
       for (let i = 0; i < L - 1; i++) {
         if (clean[i] === clean[i + 1]) {
           addRepair(clean.slice(0, i) + clean.slice(i + 1), 0.4);
@@ -507,7 +689,7 @@
       }
     }
 
-    // Tier A2: High-frequency Chinese typing inversions ("前后按反": gn->ng, hz->zh, hc->ch, hs->sh, eu->ue, oa->ao, iou->iu, uei->ui, uen->un)
+    // Tier A2: High-frequency Chinese typing inversions ("前后按反")
     const quickPatterns = [
       [/gn/g, 'ng', 0.42],
       [/hz/g, 'zh', 0.4],
@@ -528,43 +710,22 @@
     }
     if (combinedFix !== clean) addRepair(combinedFix, 0.38);
 
-    // Tier B: Any single adjacent-letter transposition (snati -> santi, lsihi -> lishi, xiyuoji -> xiyouji, zhonggou -> zhongguo, fujain -> fujian)
+    // Tier B: Adjacent-letter transposition — prioritize hot/broken positions first for long sentences!
+    const swapOrder = [];
     for (let i = 0; i < L - 1; i++) {
       if (clean[i] === clean[i + 1]) continue;
+      if (brokenPositions.has(i) || brokenPositions.has(i + 1)) swapOrder.push(i);
+    }
+    if (L <= 24 || swapOrder.length === 0) {
+      for (let i = 0; i < L - 1; i++) {
+        if (clean[i] === clean[i + 1]) continue;
+        if (!brokenPositions.has(i) && !brokenPositions.has(i + 1)) swapOrder.push(i);
+      }
+    }
+    for (let k = 0; k < swapOrder.length; k++) {
+      const i = swapOrder[k];
       const swapped = clean.slice(0, i) + clean[i + 1] + clean[i] + clean.slice(i + 2);
       addRepair(swapped, 0.32);
-    }
-
-    // Find error-prone character positions from broken tokens in topSeg (for targeted O(1) edits)
-    const hotPositions = new Set();
-    if (topSeg && topSeg.length) {
-      let pos = 0;
-      for (let ti = 0; ti < topSeg.length; ti++) {
-        const tok = topSeg[ti];
-        const tLen = tok.t.length;
-        if (!tok.full || tok.synth) {
-          for (let p = Math.max(0, pos - 2); p < Math.min(L, pos + tLen + 2); p++) hotPositions.add(p);
-        }
-        pos += tLen;
-      }
-      // If all tokens look like valid syllables yet no whole dict word matched (e.g. honglumeng -> hongloumeng),
-      // target syllable finals/vowels so missing-vowel insertions (lu->lou, gu->guo, yu->you) are recovered in <2ms.
-      if (hotPositions.size === 0) {
-        let p2 = 0;
-        for (let ti = 0; ti < topSeg.length; ti++) {
-          const t = topSeg[ti].t;
-          for (let k = 0; k < t.length; k++) {
-            if ('aeiouv'.indexOf(t[k]) >= 0) {
-              hotPositions.add(p2 + k);
-              if (p2 + k + 1 <= L) hotPositions.add(p2 + k + 1);
-            }
-          }
-          p2 += t.length;
-        }
-      }
-    }
-    if (L <= 9) {
-      for (let i = 0; i < L; i++) hotPositions.add(i);
     }
 
     // Tier C: Delete 1 stray brushed key (saznti -> santi, shuxkue -> shuxue)
@@ -597,8 +758,8 @@
       }
     }
 
-    // Tier E: Insert 1 missing vowel/nasal at broken/vowel boundaries (zhngguo -> zhongguo, honglumeng -> hongloumeng, xiyoji -> xiyouji)
-    if (L >= 4 && hotPositions.size > 0 && hotPositions.size <= 14) {
+    // Tier E: Insert 1 missing vowel/nasal at broken/vowel boundaries (zhngguo -> zhongguo, honglumeng -> hongloumeng)
+    if (L >= 4 && hotPositions.size > 0 && hotPositions.size <= 16) {
       for (const i of hotPositions) {
         for (let j = 0; j < INSERT_CHARS.length; j++) {
           const alt = clean.slice(0, i) + INSERT_CHARS[j] + clean.slice(i);
@@ -610,32 +771,65 @@
     return repairs;
   };
 
-  // Returns [{ word, consumed, corrected? }] where consumed is the number of ORIGINAL input letters used.
+  // Returns [{ word, consumed, corrected?, correctedDisplay? }] where consumed is ORIGINAL input length used.
   PinyinIME.prototype.candidates = function (rawInput, limit) {
-    limit = limit || 60;
+    limit = limit || 120;
     const input = String(rawInput || '').toLowerCase().replace(/[^a-z']/g, '');
     if (!input.replace(/'/g, '')) return [];
 
     const seen = new Set();
     const out = [];
-    function add(word, consumed, corrected) {
+    function add(word, consumed, corrected, correctedDisplay) {
       if (!word || seen.has(word)) return;
       seen.add(word);
       const item = { word: word, consumed: consumed };
       if (corrected) item.corrected = corrected;
+      if (correctedDisplay) item.correctedDisplay = correctedDisplay;
       out.push(item);
     }
 
-    const base = this._scoreWholeString(input, this.fuzzyEnabled);
+    const base = this._scoreWholeString(input, this.fuzzyEnabled, limit);
     const top = base.top;
     const origBroken = top ? segBrokenCount(top) : 99;
     const origScore = top ? segScore(top) : 999;
 
-    // 1. Typo & key-order correction when input has no strong exact whole-word match
-    //    (e.g. snati, zhognguo, lsihi, lihsi, ssanti, sanri, zhngguo, honglumeng, xiyuoji)
+    // Evaluate best sentence(s) from clean original segmentation(s) BEFORE running typo correction
+    const origSentences = [];
+    if (base.segs && base.segs.length && top) {
+      const seenSent = new Set();
+      const topScoreVal = segScore(top);
+      for (let si = 0; si < Math.min(4, base.segs.length); si++) {
+        const seg = base.segs[si];
+        if (!seg || seg.length < 2) continue;
+        // Skip artificial over-split segmentations (e.g. hao -> ha+o, meng -> m+eng)
+        if (si > 0 && (seg.length > top.length || segScore(seg) > topScoreVal + 2)) continue;
+        const info = this._sentenceInfo(seg, this.fuzzyEnabled);
+        if (info && !seenSent.has(info.text)) {
+          seenSent.add(info.text);
+          origSentences.push({ info, seg });
+        }
+      }
+      origSentences.sort((a, b) => b.info.score - a.info.score);
+    }
+    const bestOrigSent = origSentences.length ? origSentences[0].info : null;
+
     const cleanLen = input.replace(/'/g, '').length;
     const isPureInitials = !!(top && top.length >= 2 && top.every((t) => !t.full && t.t.length === 1));
     const bestExactScore = base.exactWhole.length ? base.exactWhole[0].s : 0;
+
+    // A clean multi-word sentence with strong multi-char phrases (e.g. jintianzaoshanghao / jintianzaoshanhao -> 今天早上好)
+    // should NOT be hijacked by speculative single-edit sentence noise!
+    const hasCleanStrongSentence = !!(
+      origBroken === 0 &&
+      top &&
+      bestOrigSent &&
+      ((top.length >= 4 &&
+        bestOrigSent.avgWordLen >= 1.6 &&
+        bestOrigSent.singleCount <= Math.floor(top.length / 3) &&
+        bestOrigSent.score >= -4.5 * bestOrigSent.wordCount) ||
+        (top.length === 3 && bestOrigSent.singleCount === 0 && bestOrigSent.score >= -2))
+    );
+
     const softTypoCheck =
       !input.includes("'") &&
       !isPureInitials &&
@@ -643,84 +837,125 @@
       base.exactWhole.length > 0 &&
       cleanLen >= 5 &&
       bestExactScore < 150000;
+
     const needsCorrection =
       this.correctEnabled &&
       cleanLen >= 3 &&
+      !input.includes("'") &&
       !(isPureInitials && base.exactWhole.length > 0) &&
-      (base.whole.length === 0 || origBroken > 0 || (top && top.length > this.maxWord) || softTypoCheck);
+      (origBroken > 0 ||
+        softTypoCheck ||
+        (base.whole.length === 0 && !hasCleanStrongSentence));
 
-    const repairedHits = [];
+    const repairedWholeHits = [];
+    const repairedSentHits = [];
     if (needsCorrection) {
       const repairs = this._generateRepairs(input, top);
       let evaluated = 0;
 
-      for (let i = 0; i < repairs.length && evaluated < 24; i++) {
+      for (let i = 0; i < repairs.length && evaluated < 36; i++) {
         const rep = repairs[i];
-        // For rare-exact soft check (e.g. sanri -> santi), only allow same-length swaps / neighbor-key subs
         if (softTypoCheck && rep.str.length !== cleanLen) continue;
         const rSegs = this.segment(rep.str, this.fuzzyEnabled);
         if (!rSegs.length) continue;
         const rTop = rSegs[0];
         const rBroken = segBrokenCount(rTop);
-        // Fast skip repairs that don't actually form a clean segmentation
+        // Fast skip repairs that don't actually improve segmentation
         if (rBroken > origBroken || (rBroken > 0 && segScore(rTop) >= origScore)) continue;
         if (softTypoCheck && rBroken > 0) continue;
         evaluated++;
 
-        const scored = this._scoreSegs(rSegs, this.fuzzyEnabled);
+        const scored = this._scoreSegs(rSegs, this.fuzzyEnabled, 24);
         const segBonus = softTypoCheck ? 0.25 : rBroken === 0 && origBroken > 0 ? 2.4 : rBroken === 0 ? 1.4 : 0.7;
+        const disp = rTop.map((t) => t.t).join("'");
         for (let k = 0; k < Math.min(4, scored.whole.length); k++) {
           const hit = scored.whole[k];
           if (softTypoCheck && hit.s < bestExactScore * 10) continue;
-          repairedHits.push({
+          repairedWholeHits.push({
             word: hit.word,
             s: hit.s * rep.mult * segBonus,
             corrected: rep.str,
+            correctedDisplay: disp,
           });
         }
+
+        // Sentence-level typo repair: require genuine DP sentence score superiority over original sentence!
         if (!softTypoCheck && !scored.whole.length && rTop.length > 1 && rBroken === 0) {
-          const sent = this._sentence(rTop, this.fuzzyEnabled);
-          if (sent) {
-            repairedHits.push({
-              word: sent,
-              s: 1200 * rep.mult,
-              corrected: rep.str,
-            });
+          const rSent = this._sentenceInfo(rTop, this.fuzzyEnabled);
+          if (rSent) {
+            const editPenalty = Math.max(0.8, -Math.log(rep.mult)) * 1.6;
+            const adjScore = rSent.score - editPenalty;
+            const origBaseScore = bestOrigSent ? bestOrigSent.score : -1e9;
+            const fixedBreak = origBroken > 0 && rBroken === 0;
+            // Accept sentence repair ONLY if it fixed a broken syllable cleanly OR beat the original sentence by a wide margin
+            if ((fixedBreak && rSent.score > origBaseScore - 1.0) || adjScore > origBaseScore + 3.5) {
+              repairedSentHits.push({
+                word: rSent.text,
+                sentScore: adjScore,
+                rawScore: rSent.score,
+                corrected: rep.str,
+                correctedDisplay: disp,
+              });
+            }
           }
         }
       }
-      repairedHits.sort((a, b) => b.s - a.s);
+      repairedWholeHits.sort((a, b) => b.s - a.s);
+      repairedSentHits.sort((a, b) => b.sentScore - a.sentScore);
     }
 
-    // 2. Merge whole-input dictionary matches (exact + fuzzy) with clean repaired matches by score
+    // 2. Merge whole-input dictionary matches (exact + fuzzy) with clean whole-word repairs
     const mergedWhole = [];
-    for (const g of base.whole) mergedWhole.push({ word: g.word, s: g.s, corrected: null });
-    for (const rh of repairedHits.slice(0, 12)) mergedWhole.push(rh);
-    if (repairedHits.length) mergedWhole.sort((a, b) => b.s - a.s);
+    for (const g of base.whole) mergedWhole.push({ word: g.word, s: g.s, corrected: null, correctedDisplay: null });
+    for (const rh of repairedWholeHits.slice(0, 12)) mergedWhole.push(rh);
+    if (repairedWholeHits.length) mergedWhole.sort((a, b) => b.s - a.s);
 
-    for (let i = 0; i < Math.min(8, mergedWhole.length); i++) {
-      add(mergedWhole[i].word, input.length, mergedWhole[i].corrected);
+    const wholeTopCap = top && top.length === 1 ? limit : 8;
+    for (let i = 0; i < Math.min(wholeTopCap, mergedWhole.length); i++) {
+      add(mergedWhole[i].word, input.length, mergedWhole[i].corrected, mergedWhole[i].correctedDisplay);
+      if (out.length >= limit) return out;
     }
 
-    if (top && top.length > 1) {
-      const s = this._sentence(top, this.fuzzyEnabled);
-      if (s) add(s, input.length);
+    // 3. Emit full-coverage sentences (compare repaired sentence vs original sentence by real DP score!)
+    const sentList = [];
+    for (let i = 0; i < Math.min(3, origSentences.length); i++) {
+      sentList.push({
+        word: origSentences[i].info.text,
+        sentScore: origSentences[i].info.score,
+        corrected: null,
+        correctedDisplay: null,
+      });
     }
-    for (let i = 8; i < mergedWhole.length; i++) {
-      add(mergedWhole[i].word, input.length, mergedWhole[i].corrected);
+    for (let i = 0; i < Math.min(3, repairedSentHits.length); i++) {
+      sentList.push({
+        word: repairedSentHits[i].word,
+        sentScore: repairedSentHits[i].sentScore + (origBroken > 0 ? 4.0 : 0),
+        corrected: repairedSentHits[i].corrected,
+        correctedDisplay: repairedSentHits[i].correctedDisplay,
+      });
+    }
+    sentList.sort((a, b) => b.sentScore - a.sentScore);
+    for (let i = 0; i < sentList.length; i++) {
+      add(sentList[i].word, input.length, sentList[i].corrected, sentList[i].correctedDisplay);
+      if (out.length >= limit) return out;
     }
 
-    // 3. Prefix words from the best segmentation, longest first (exact first, then fuzzy).
+    for (let i = wholeTopCap; i < mergedWhole.length; i++) {
+      add(mergedWhole[i].word, input.length, mergedWhole[i].corrected, mergedWhole[i].correctedDisplay);
+      if (out.length >= limit) return out;
+    }
+
+    // 4. Prefix words from the best segmentation, longest first (exact first, then fuzzy).
     if (top) {
       for (let count = Math.min(this.maxWord, top.length - 1); count >= 1; count--) {
         const consumed = letterLen(top, count);
-        const found = this._lookup(top, 0, count, count === 1 ? limit : 12);
+        const found = this._lookup(top, 0, count, count === 1 ? Math.max(limit, 300) : 14);
         for (const e of found) {
           add(e.word, consumed);
           if (out.length >= limit) return out;
         }
         if (this.fuzzyEnabled) {
-          const fFound = this._lookupFuzzy(top, 0, count, count === 1 ? 16 : 8);
+          const fFound = this._lookupFuzzy(top, 0, count, count === 1 ? 32 : 8);
           for (const fh of fFound) {
             if (fh.fuzzyCount === 0) continue;
             add(fh.entry.word, consumed);

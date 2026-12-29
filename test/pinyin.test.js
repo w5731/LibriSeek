@@ -121,4 +121,57 @@ expectT9('78983', '数学', 3);           // fuzzy suxue -> 数学
 expectT9('485426', '福建', 3);          // fuzzy hujian -> 福建
 expectT9('746326', '平凡', 5);          // fuzzy pinfan -> 平凡
 
+// ---------- Expanded full dictionary & no single-char truncation ----------
+console.log('--- expanded dictionary & rare chars ---');
+const yiCands = ime.candidates('yi', 800).map((x) => x.word);
+assert(yiCands.length >= 200, `yi should return full dictionary candidates without 20-char truncation, got ${yiCands.length}`);
+for (const ch of ['一', '以', '宜', '仪', '译', '椅', '懿']) {
+  assert(yiCands.includes(ch), `yi candidates should include ${ch}`);
+}
+for (const [py, ch] of [
+  ['shi', '诗'],
+  ['shi', '释'],
+  ['ji', '技'],
+  ['ji', '𠮷'],
+  ['zhe', '喆'],
+  ['jun', '珺'],
+  ['yue', '玥'],
+  ['tao', '饕'],
+  ['tie', '餮'],
+  ['da', '龘'],
+  ['gui', '龜'],
+]) {
+  const all = ime.candidates(py, 800).map((x) => x.word);
+  assert(all.includes(ch), `${py} should include character ${ch}`);
+}
+
+// ---------- Long sentences, fuzzy long sentences, typo-repaired long sentences & manual ' splitting ----------
+console.log('--- long sentences & manual splitting ---');
+const j1 = ime.candidates('jintianzaoshanghao', 20);
+assert.strictEqual(j1[0].word, '今天早上好', `jintianzaoshanghao should rank 今天早上好 #1, got ${j1[0] && j1[0].word}`);
+assert(!j1[0].corrected, 'clean jintianzaoshanghao should not report false correction');
+
+const j2 = ime.candidates('jintianzaoshanhao', 20);
+assert.strictEqual(j2[0].word, '今天早上好', `jintianzaoshanhao should rank 今天早上好 #1, got ${j2[0] && j2[0].word}`);
+assert(!j2[0].corrected, 'fuzzy jintianzaoshanhao should not be hijacked by noisy typo correction');
+
+const j3 = ime.candidates('jintianzoashanghao', 20);
+assert.strictEqual(j3[0].word, '今天早上好', `jintianzoashanghao typo should recover 今天早上好 #1, got ${j3[0] && j3[0].word}`);
+assert(j3[0].corrected === 'jintianzaoshanghao', 'jintianzoashanghao should report corrected pinyin');
+
+const j4 = ime.candidates("jin'tian'zao'shang'hao", 20);
+assert.strictEqual(j4[0].word, '今天早上好', "jin'tian'zao'shang'hao with manual ' splits should rank 今天早上好 #1");
+
+expectIn('woshifujianshifandaxuefushuzhongxuexuesheng', '我是福建师范大学附属中学学生', 2);
+expectIn('woxiangzhaoyibenguanyuwulixuedeshu', '我想找一本关于物理学的书', 2);
+expectIn('pingfandeshjei', '平凡的世界', 2);
+
+const segDesc = ime.describeSegmentation("jin'tian'zao'shan'hao");
+assert.deepStrictEqual(
+  segDesc.tokens.map((t) => t.t),
+  ['jin', 'tian', 'zao', 'shan', 'hao']
+);
+assert.strictEqual(segDesc.formatted, "jin'tian'zao'shan'hao");
+assert.strictEqual(segDesc.broken, 0);
+
 console.log('ALL OK');

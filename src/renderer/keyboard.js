@@ -123,9 +123,30 @@
     }
     this.toolbar.append(modeTabs, tools);
 
-    // Candidate strip with tactile paging arrows
+    // Dedicated interactive pinyin segmentation bar (top layer, full width, click-to-split)
+    this.pyStrip = el('div', 'py-strip hidden');
+    this.pyScroll = el('div', 'py-scroll');
+    this.pyTokens = el('div', 'py-tokens');
+    this.pyScroll.append(this.pyTokens);
+    this.pyActions = el('div', 'py-actions');
+    this.pyFixBtn = el('button', 'py-fix-pill hidden');
+    this.pyFixBtn.type = 'button';
+    this.pyFixBtn.title = '点击采纳纠错拼音';
+    this.pyFixBtn.addEventListener('click', () => this._applyCorrection());
+    this.pyUnsplitBtn = el('button', 'py-action-btn hidden', '重置分词');
+    this.pyUnsplitBtn.type = 'button';
+    this.pyUnsplitBtn.title = '清除手动分隔符';
+    this.pyUnsplitBtn.addEventListener('click', () => this._clearManualSplits());
+    this.pyRawBtn = el('button', 'py-action-btn py-raw-btn hidden', '原词');
+    this.pyRawBtn.type = 'button';
+    this.pyRawBtn.title = '直接输入原始字母';
+    this.pyRawBtn.addEventListener('click', () => this._pickRaw());
+    this.pyActions.append(this.pyFixBtn, this.pyUnsplitBtn, this.pyRawBtn);
+    this.pyStrip.append(this.pyScroll, this.pyActions);
+
+    // Candidate strip with tactile paging arrows (100% width for candidates)
     this.candBar = el('div', 'cand-bar');
-    this.candPinyin = el('div', 'cand-pinyin');
+    this.candPinyin = el('div', 'cand-pinyin hidden');
     this.candPrev = el('button', 'cand-nav hidden', '‹');
     this.candPrev.type = 'button';
     this.candPrev.setAttribute('aria-label', '上一页候选词');
@@ -138,6 +159,9 @@
     this.candMore.setAttribute('aria-expanded', 'false');
     this.candBar.append(this.candPinyin, this.candPrev, this.candList, this.candNext, this.candMore);
     this.candPanel = el('div', 'cand-panel hidden');
+    this._panelRenderedCount = 0;
+    this._panelWords = [];
+    this.candPanel.addEventListener('scroll', () => this._maybeLoadMorePanel(), { passive: true });
 
     // Keyboard body
     this.body = el('div', 'kb-body');
@@ -176,7 +200,8 @@
     // Handwriting workspace (clean punctuation + true square 米字格 + actions)
     this.hw = el('div', 'hw hidden');
     const hwLeft = el('div', 'hw-left');
-    hwLeft.append(el('div', 'hw-tip', '单字书写'));
+    this.hwTipEl = el('div', 'hw-tip', '支持连笔书写');
+    hwLeft.append(this.hwTipEl);
     const syms = el('div', 'hw-syms');
     for (const s of HW_SYMS) {
       const b = el('button', 'key fn hw-sym', s);
@@ -225,9 +250,11 @@
 
     // Bottom action row
     this.bottom = el('div', 'kb-bottom');
-    this.sepBtn = el('button', 'key fn kb-sep', "'");
+    this.sepBtn = el('button', 'key fn kb-sep');
     this.sepBtn.type = 'button';
-    this.sepBtn.title = '分隔拼音';
+    this.sepBtn.title = "插入 ' 手动分隔拼音（也可直接点击上方拼音切分）";
+    this.sepBtn.setAttribute('aria-label', '分词分隔符');
+    this.sepBtn.append(el('span', 'kb-sep-mark', "'"), el('span', 'kb-sep-sub', '分词'));
     this._wirePress(this.sepBtn, () => this._press('sep'));
     this.spaceBtn = el('button', 'key kb-space', '空格');
     this.spaceBtn.type = 'button';
@@ -238,7 +265,7 @@
     this._wirePress(this.submitBtn, () => this._press('submit'));
     this.bottom.append(this.sepBtn, this.spaceBtn, this.submitBtn);
 
-    r.append(this.toolbar, this.candBar, this.candPanel, this.body, this.bottom);
+    r.append(this.toolbar, this.pyStrip, this.candBar, this.candPanel, this.body, this.bottom);
 
     this.candList.addEventListener('scroll', () => this._updateCandNav(), { passive: true });
     this.candPrev.addEventListener('click', () => {
@@ -443,7 +470,7 @@
         this._updateCompose();
       }
     } else if (this.mode === 'py' && /^[a-z]$/.test(k)) {
-      if (this.compose.length < 30) this.compose += k;
+      if (this.compose.length < 64) this.compose += k;
       this.assoc = null;
       this._updateCompose();
     } else {
@@ -523,16 +550,61 @@
 
   Keyboard.prototype._updateCompose = function () {
     if (this.mode === 't9') {
-      const res = this.compose ? this.ime.t9Candidates(this.compose, this.t9Locked, 80) : { syllables: [], candidates: [] };
+      const res = this.compose ? this.ime.t9Candidates(this.compose, this.t9Locked, 160) : { syllables: [], candidates: [] };
       this.t9Syls = res.syllables;
       this.cands = res.candidates;
       this._renderT9Syls();
     } else {
-      this.cands = this.compose ? this.ime.candidates(this.compose, 80) : [];
+      this.cands = this.compose ? this.ime.candidates(this.compose, 500) : [];
     }
     this._renderCands();
     this._syncActionStates();
     if (this.target && this.target.composeChanged) this.target.composeChanged(this.composing());
+  };
+
+  // Toggle a manual ' split at a given letter boundary index (1..cleanLetters.length-1) in compose
+  Keyboard.prototype._toggleManualSplit = function (letterBoundary) {
+    if (this.mode !== 'py' || !this.compose) return;
+    const raw = this.compose;
+    // Build list of manual split positions (indexed by count of preceding letters)
+    const letters = [];
+    const splits = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === "'") {
+        if (letters.length > 0) splits.add(letters.length);
+      } else {
+        letters.push(raw[i]);
+      }
+    }
+    if (letterBoundary <= 0 || letterBoundary >= letters.length) return;
+    if (splits.has(letterBoundary)) splits.delete(letterBoundary);
+    else splits.add(letterBoundary);
+
+    let rebuilt = '';
+    for (let i = 0; i < letters.length; i++) {
+      if (i > 0 && splits.has(i)) rebuilt += "'";
+      rebuilt += letters[i];
+    }
+    if (raw.endsWith("'") && !rebuilt.endsWith("'")) rebuilt += "'";
+    this.compose = rebuilt;
+    this.assoc = null;
+    this._updateCompose();
+    this.target && this.target.changed && this.target.changed();
+  };
+
+  Keyboard.prototype._clearManualSplits = function () {
+    if (!this.compose || !this.compose.includes("'")) return;
+    this.compose = this.compose.replace(/'+/g, '');
+    this._updateCompose();
+    this.target && this.target.changed && this.target.changed();
+  };
+
+  Keyboard.prototype._applyCorrection = function () {
+    const top = this.cands && this.cands[0];
+    if (!top || !top.corrected || this.mode !== 'py') return;
+    this.compose = top.correctedDisplay || top.corrected;
+    this._updateCompose();
+    this.target && this.target.changed && this.target.changed();
   };
 
   Keyboard.prototype._commitCompose = function (useCandidate) {
@@ -595,14 +667,14 @@
     } else if (this.mode === 't9') {
       this.compose = this.compose.slice(c.consumed);
       this.t9Locked = '';
-      const res = this.compose ? this.ime.t9Candidates(this.compose, '', 80) : { syllables: [], candidates: [] };
+      const res = this.compose ? this.ime.t9Candidates(this.compose, '', 160) : { syllables: [], candidates: [] };
       this.t9Syls = res.syllables;
       this.cands = res.candidates;
       this._renderT9Syls();
       this.assoc = this.compose ? null : this.ime.associate(c.word, 16);
     } else {
       this.compose = this.compose.slice(c.consumed).replace(/^'+/, '');
-      this.cands = this.compose ? this.ime.candidates(this.compose, 80) : [];
+      this.cands = this.compose ? this.ime.candidates(this.compose, 500) : [];
       this.assoc = this.compose ? null : this.ime.associate(c.word, 16);
     }
     this._hidePanel();
@@ -611,43 +683,137 @@
     this.target.changed && this.target.changed();
   };
 
+  Keyboard.prototype._renderPyStrip = function (showAssoc) {
+    const isPyCompose = this.mode === 'py' && !!this.compose && !showAssoc;
+    const isT9Compose = this.mode === 't9' && !!this.compose && !showAssoc;
+    const showStrip = isPyCompose || isT9Compose;
+
+    this.pyStrip.classList.toggle('hidden', !showStrip);
+    this.root.classList.toggle('has-py-strip', showStrip);
+    this.pyTokens.innerHTML = '';
+    this.pyFixBtn.classList.add('hidden');
+    this.pyUnsplitBtn.classList.add('hidden');
+    this.pyRawBtn.classList.add('hidden');
+
+    if (!showStrip) return;
+
+    if (isT9Compose) {
+      this.pyTokens.append(el('span', 'py-t9-code', this.composing()));
+      return;
+    }
+
+    // Build interactive character & boundary chips for full-pinyin mode
+    const raw = this.compose;
+    const segInfo =
+      this.ime && typeof this.ime.describeSegmentation === 'function'
+        ? this.ime.describeSegmentation(raw)
+        : null;
+
+    // Map letter-boundary index (1..N-1) -> 'manual' | 'auto' | 'inner'
+    const letters = [];
+    const manualSplits = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === "'") {
+        if (letters.length > 0) manualSplits.add(letters.length);
+      } else {
+        letters.push(raw[i]);
+      }
+    }
+    const autoSplits = new Set();
+    if (segInfo && segInfo.tokens && segInfo.tokens.length) {
+      let acc = 0;
+      for (let t = 0; t < segInfo.tokens.length - 1; t++) {
+        acc += segInfo.tokens[t].t.length;
+        autoSplits.add(acc);
+      }
+    }
+
+    for (let i = 0; i < letters.length; i++) {
+      if (i > 0) {
+        const isManual = manualSplits.has(i);
+        const isAuto = !isManual && autoSplits.has(i);
+        const gap = el(
+          'button',
+          'py-gap ' + (isManual ? 'manual' : isAuto ? 'auto' : 'inner'),
+          isManual ? "'" : isAuto ? '·' : ''
+        );
+        gap.type = 'button';
+        gap.dataset.pos = String(i);
+        gap.title = isManual ? '点击取消手动分词' : "点击此处插入 ' 分隔拼音";
+        gap.setAttribute('aria-label', isManual ? '取消分词' : '在此处分隔拼音');
+        gap.addEventListener('click', () => this._toggleManualSplit(i));
+        this.pyTokens.append(gap);
+      }
+      this.pyTokens.append(el('span', 'py-ch', letters[i]));
+    }
+    if (raw.endsWith("'")) {
+      const trail = el('button', 'py-gap manual trailing', "'");
+      trail.type = 'button';
+      trail.title = '点击删除末尾分隔符';
+      trail.addEventListener('click', () => {
+        this.compose = this.compose.replace(/'+$/, '');
+        this._updateCompose();
+      });
+      this.pyTokens.append(trail);
+    }
+
+    const cleanRaw = letters.join('');
+    const topCand = this.cands && this.cands[0];
+    if (topCand && topCand.corrected && topCand.corrected !== cleanRaw) {
+      const disp = topCand.correctedDisplay || topCand.corrected;
+      this.pyFixBtn.textContent = `纠错 ${disp}`;
+      this.pyFixBtn.classList.remove('hidden');
+    }
+    if (manualSplits.size > 0 || raw.endsWith("'")) {
+      this.pyUnsplitBtn.classList.remove('hidden');
+    }
+    if (cleanRaw) {
+      this.pyRawBtn.textContent = `原词`;
+      this.pyRawBtn.title = `直接输入 "${cleanRaw}"`;
+      this.pyRawBtn.classList.remove('hidden');
+    }
+    requestAnimationFrame(() => {
+      if (this.pyScroll) this.pyScroll.scrollLeft = this.pyScroll.scrollWidth;
+    });
+  };
+
   Keyboard.prototype._renderCands = function () {
     const showAssoc = !this.compose && !this.strokes.length && this.assoc && this.assoc.length;
     const words = showAssoc ? this.assoc : this.cands.map((c) => c.word);
-    const label = this.composing();
-    const topFix = !showAssoc && this.mode === 'py' && this.cands[0] && this.cands[0].corrected;
+    this._renderPyStrip(showAssoc);
+
     this.candPinyin.innerHTML = '';
-    if (label) {
-      this.candPinyin.append(document.createTextNode(label));
-      if (topFix && topFix !== label.replace(/'/g, '')) {
-        this.candPinyin.append(el('span', 'cand-fix', ` → ${topFix}`));
-      }
-    }
-    this.candPinyin.classList.toggle('hidden', !label);
+    this.candPinyin.classList.add('hidden');
     this.candList.innerHTML = '';
+
     if (!words.length && !this.compose && this.mode === 'hw') {
-      this.candList.append(el('div', 'cand-hint', '书写后选字'));
+      this.candList.append(el('div', 'cand-hint', '支持正楷或连笔书写，写完自动出字'));
+    } else if (!words.length && !this.compose && this.mode === 'py') {
+      this.candList.append(el('div', 'cand-hint', "拼音输入 · 支持长句、模糊音与 ' 手动分词"));
     }
-    words.slice(0, 40).forEach((w, i) => {
-      const b = el('button', 'cand' + (i === 0 && !showAssoc ? ' first' : ''), w);
+
+    const barLimit = 60;
+    const showNums = !showAssoc && this.mode === 'py' && !!this.compose;
+    words.slice(0, barLimit).forEach((w, i) => {
+      const b = el('button', 'cand' + (i === 0 && !showAssoc ? ' first' : ''));
       b.type = 'button';
+      if (showNums && i < 9) {
+        b.append(el('span', 'cand-idx', String(i + 1)), el('span', 'cand-word', w));
+      } else {
+        b.textContent = w;
+      }
       b.addEventListener('click', () => this._pick(i));
       this.candList.append(b);
     });
-    if (this.mode === 'py' && this.compose) {
-      const raw = this.compose.replace(/'/g, '');
-      if (raw) {
-        const b = el('button', 'cand raw', `原词 ${raw}`);
-        b.type = 'button';
-        b.addEventListener('click', () => this._pickRaw());
-        this.candList.append(b);
-      }
-    }
+
     this.candList.scrollLeft = 0;
     const showPaging = words.length > 5;
     this.candPrev.classList.toggle('hidden', !showPaging);
     this.candNext.classList.toggle('hidden', !showPaging);
     this.candMore.classList.toggle('hidden', words.length <= 5);
+    if (words.length > 5) {
+      this.candMore.textContent = words.length > 24 ? `全部(${words.length})` : '展开';
+    }
     this.candBar.classList.toggle('assoc', !!showAssoc);
     this._hidePanel();
     this._syncActionStates();
@@ -669,19 +835,50 @@
     const hasCompose = !!this.compose;
     if (this.t9SplitBtn) this.t9SplitBtn.disabled = !hasCompose;
     if (this.t9PickBtn) this.t9PickBtn.disabled = !hasCompose;
+    if (this.sepBtn) this.sepBtn.disabled = !hasCompose || this.compose.endsWith("'");
+    if (this.spaceBtn) {
+      this.spaceBtn.textContent = hasCompose && this.cands.length ? '空格 · 选首词' : '空格';
+    }
+  };
+
+  Keyboard.prototype._appendPanelBatch = function (batchSize) {
+    const total = this._panelWords.length;
+    const start = this._panelRenderedCount;
+    const end = Math.min(total, start + batchSize);
+    if (start >= end) return;
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const w = this._panelWords[i];
+      const b = el('button', 'cand' + (i === 0 ? ' first' : ''), w);
+      b.type = 'button';
+      b.addEventListener('click', () => this._pick(i));
+      frag.append(b);
+    }
+    this.candPanelGrid.append(frag);
+    this._panelRenderedCount = end;
+  };
+
+  Keyboard.prototype._maybeLoadMorePanel = function () {
+    if (this.candPanel.classList.contains('hidden')) return;
+    if (this._panelRenderedCount >= this._panelWords.length) return;
+    if (this.candPanel.scrollTop + this.candPanel.clientHeight >= this.candPanel.scrollHeight - 120) {
+      this._appendPanelBatch(120);
+    }
   };
 
   Keyboard.prototype._togglePanel = function () {
     if (!this.candPanel.classList.contains('hidden')) return this._hidePanel();
     const showAssoc = !this.compose && !this.strokes.length && this.assoc;
     const words = showAssoc ? this.assoc : this.cands.map((c) => c.word);
+    this._panelWords = words;
+    this._panelRenderedCount = 0;
     this.candPanel.innerHTML = '';
-    words.forEach((w, i) => {
-      const b = el('button', 'cand', w);
-      b.type = 'button';
-      b.addEventListener('click', () => this._pick(i));
-      this.candPanel.append(b);
-    });
+    const head = el('div', 'cand-panel-head');
+    head.append(el('span', 'cand-panel-count', `共 ${words.length} 个候选 · 向下滚动查看更多`));
+    this.candPanelGrid = el('div', 'cand-panel-grid');
+    this.candPanel.append(head, this.candPanelGrid);
+    this._appendPanelBatch(140);
+    this.candPanel.scrollTop = 0;
     this.candPanel.classList.remove('hidden');
     this.candMore.textContent = '收起';
     this.candMore.setAttribute('aria-expanded', 'true');
@@ -689,7 +886,9 @@
 
   Keyboard.prototype._hidePanel = function () {
     this.candPanel.classList.add('hidden');
-    this.candMore.textContent = '展开';
+    const showAssoc = !this.compose && !this.strokes.length && this.assoc && this.assoc.length;
+    const count = showAssoc ? this.assoc.length : this.cands.length;
+    this.candMore.textContent = count > 24 ? `全部(${count})` : '展开';
     this.candMore.setAttribute('aria-expanded', 'false');
   };
 
@@ -806,6 +1005,7 @@
   Keyboard.prototype._clearPad = function () {
     this.strokes = [];
     if (this.hwHint) this.hwHint.classList.remove('hidden');
+    if (this.hwTipEl) this.hwTipEl.textContent = '支持连笔书写';
     if (this.mode === 'hw') this.cands = [];
     this._redraw();
   };
@@ -813,13 +1013,23 @@
   Keyboard.prototype._recognize = function () {
     if (!this.strokes.length) {
       this.cands = [];
+      if (this.hwTipEl) this.hwTipEl.textContent = '支持连笔书写';
       this._renderCands();
       return;
     }
     const m = Keyboard.matcher();
     if (!m) return;
+    if (m instanceof window.HandwritingRecognizer) {
+      const matches = m.match(this.strokes, 32);
+      if (this.hwTipEl) {
+        this.hwTipEl.textContent = matches.length && matches[0].isCursive ? '已启用连笔识别' : '支持连笔书写';
+      }
+      this.cands = matches.map((x) => ({ word: x.character, consumed: 0 }));
+      this._renderCands();
+      return;
+    }
     const analyzed = new HanziLookup.AnalyzedCharacter(this.strokes);
-    m.match(analyzed, 16, (matches) => {
+    m.match(analyzed, 24, (matches) => {
       this.cands = matches.map((x) => ({ word: x.character, consumed: 0 }));
       this._renderCands();
     });
@@ -828,10 +1038,17 @@
   let matcher = null;
   Keyboard.matcher = function () {
     if (!matcher) {
-      if (!window.HANZI_MMAH || !window.HanziLookup) return null;
-      const d = window.HANZI_MMAH;
-      HanziLookup.data.mmah = { chars: d.chars, substrokes: HanziLookup.decodeCompact(d.substrokes) };
-      matcher = new HanziLookup.Matcher('mmah');
+      if (!window.HANZI_MMAH) return null;
+      if (window.HandwritingRecognizer) {
+        const freqMap = window.PINYIN_DICT
+          ? window.HandwritingRecognizer.buildFreqMapFromDict(window.PINYIN_DICT)
+          : null;
+        matcher = new window.HandwritingRecognizer(window.HANZI_MMAH, { freqMap });
+      } else if (window.HanziLookup) {
+        const d = window.HANZI_MMAH;
+        HanziLookup.data.mmah = { chars: d.chars, substrokes: HanziLookup.decodeCompact(d.substrokes) };
+        matcher = new HanziLookup.Matcher('mmah');
+      }
     }
     return matcher;
   };
