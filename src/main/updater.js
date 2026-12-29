@@ -503,89 +503,95 @@ class AppUpdater {
     );
   }
 
-  // Fallback check via GitHub Web redirect + latest.yml (zero GitHub REST API quota usage!)
+  // Fallback check via GitHub Web redirect + latest.yml + SHA256SUMS.txt (zero GitHub REST API quota usage!)
   async _checkViaWebLatestYml() {
     const latestPageUrl = `${this.webBase}/${this.repo}/releases/latest`;
-    const res = await httpGetBuffer(latestPageUrl, {
-      headers: this._headers({ Accept: 'text/html' }),
-      timeout: 15000,
-      followRedirects: false,
-    });
     let tagName = '';
-    if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.location) {
-      const m = /\/releases\/tag\/([^/?#]+)/i.exec(res.headers.location);
-      if (m) tagName = decodeURIComponent(m[1]);
-    }
+    try {
+      const res = await httpGetBuffer(latestPageUrl, {
+        headers: this._headers({ Accept: 'text/html' }),
+        timeout: 15000,
+        followRedirects: false,
+      });
+      if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.location) {
+        const m = /\/releases\/tag\/([^/?#]+)/i.exec(res.headers.location);
+        if (m) tagName = decodeURIComponent(m[1]);
+      }
+    } catch (_) {}
+
+    const fetchWithMirrorFallback = async (rawUrl, accept) => {
+      const urls = [applyMirrorUrl(rawUrl, this.mirror)];
+      if (urls[0] !== rawUrl) urls.push(rawUrl);
+      for (const u of urls) {
+        try {
+          const r = await httpGetBuffer(u, { headers: this._headers({ Accept: accept }), timeout: 15000 });
+          if (r.status >= 200 && r.status < 300) return r.body.toString('utf8');
+        } catch (_) {}
+      }
+      return '';
+    };
+
     const ymlUrl = tagName
       ? `${this.webBase}/${this.repo}/releases/download/${encodeURIComponent(tagName)}/latest.yml`
       : `${this.webBase}/${this.repo}/releases/latest/download/latest.yml`;
-    const ymlRes = await httpGetBuffer(applyMirrorUrl(ymlUrl, this.mirror), {
-      headers: this._headers({ Accept: 'text/plain' }),
-      timeout: 15000,
-    });
-    if (ymlRes.status < 200 || ymlRes.status >= 300) {
-      if (!tagName) return null;
-      const latestVersion = tagName.replace(/^v/i, '');
-      const hasUpdate = !!parseSemver(latestVersion) && compareSemver(latestVersion, this.currentVersion) > 0;
-      const guessedName = `LibriSeek-Setup-${latestVersion}-${this.arch}.exe`;
-      const dlBase = `${this.webBase}/${this.repo}/releases/download/${encodeURIComponent(tagName)}`;
-      return {
-        currentVersion: this.currentVersion,
-        latestVersion,
-        hasUpdate,
-        noRelease: false,
-        tagName,
-        releaseName: `LibriSeek ${tagName}`,
-        publishedAt: '',
-        releaseUrl: `${this.webBase}/${this.repo}/releases/tag/${encodeURIComponent(tagName)}`,
-        notes: '',
-        prerelease: /-/.test(latestVersion),
-        asset: {
-          name: guessedName,
-          size: 0,
-          downloadUrl: `${dlBase}/${encodeURIComponent(guessedName)}`,
-          digest: '',
-          sha512: '',
-        },
-        sha256Asset: {
-          name: 'SHA256SUMS.txt',
-          size: 0,
-          downloadUrl: `${dlBase}/SHA256SUMS.txt`,
-          digest: '',
-          sha512: '',
-        },
-        latestYmlAsset: null,
-        checkedAt: Date.now(),
-        source: 'github-web',
-      };
-    }
+    const ymlText = await fetchWithMirrorFallback(ymlUrl, 'text/plain');
+    const parsed = ymlText ? parseLatestYml(ymlText) : null;
 
-    const parsed = parseLatestYml(ymlRes.body.toString('utf8'));
-    const latestVersion = String(parsed.version || tagName.replace(/^v/i, '')).replace(/^v/i, '');
+    const latestVersion = String((parsed && parsed.version) || tagName.replace(/^v/i, '')).replace(/^v/i, '');
     if (!parseSemver(latestVersion)) return null;
     if (!tagName) tagName = `v${latestVersion}`;
+
     const dlBase = `${this.webBase}/${this.repo}/releases/download/${encodeURIComponent(tagName)}`;
-    const ymlAssets = [];
-    for (const f of parsed.files || []) {
-      if (!f || !f.url) continue;
-      ymlAssets.push({
-        name: path.basename(f.url),
-        size: Number(f.size || 0),
-        downloadUrl: `${dlBase}/${encodeURIComponent(path.basename(f.url))}`,
-        digest: '',
-        sha512: f.sha512 || '',
-      });
+    const assetMap = new Map();
+
+    // Collect assets from latest.yml (with SHA512)
+    if (parsed) {
+      for (const f of parsed.files || []) {
+        if (!f || !f.url) continue;
+        const name = path.basename(f.url);
+        assetMap.set(name, {
+          name,
+          size: Number(f.size || 0),
+          downloadUrl: `${dlBase}/${encodeURIComponent(name)}`,
+          digest: '',
+          sha512: f.sha512 || '',
+        });
+      }
+      if (!assetMap.size && parsed.path) {
+        const name = path.basename(parsed.path);
+        assetMap.set(name, {
+          name,
+          size: 0,
+          downloadUrl: `${dlBase}/${encodeURIComponent(name)}`,
+          digest: '',
+          sha512: parsed.sha512 || '',
+        });
+      }
     }
-    if (!ymlAssets.length && parsed.path) {
-      ymlAssets.push({
-        name: path.basename(parsed.path),
-        size: 0,
-        downloadUrl: `${dlBase}/${encodeURIComponent(path.basename(parsed.path))}`,
-        digest: '',
-        sha512: parsed.sha512 || '',
-      });
+
+    // Also inspect SHA256SUMS.txt (lists both x64 and ia32 installers + exact SHA256 digests!)
+    const sumsUrl = `${dlBase}/SHA256SUMS.txt`;
+    const sumsText = await fetchWithMirrorFallback(sumsUrl, 'text/plain');
+    if (sumsText) {
+      const sums = parseChecksums(sumsText);
+      for (const [name, sha256] of Object.entries(sums)) {
+        if (!/\.exe$/i.test(name)) continue;
+        const existing = assetMap.get(name);
+        if (existing) {
+          existing.digest = `sha256:${sha256}`;
+        } else {
+          assetMap.set(name, {
+            name,
+            size: 0,
+            downloadUrl: `${dlBase}/${encodeURIComponent(name)}`,
+            digest: `sha256:${sha256}`,
+            sha512: '',
+          });
+        }
+      }
     }
-    const asset = selectWindowsAsset(ymlAssets, this.arch);
+
+    const asset = selectWindowsAsset(Array.from(assetMap.values()), this.arch);
     const hasUpdate = compareSemver(latestVersion, this.currentVersion) > 0;
     return {
       currentVersion: this.currentVersion,
@@ -594,7 +600,7 @@ class AppUpdater {
       noRelease: false,
       tagName,
       releaseName: `LibriSeek ${tagName}`,
-      publishedAt: parsed.releaseDate || '',
+      publishedAt: (parsed && parsed.releaseDate) || '',
       releaseUrl: `${this.webBase}/${this.repo}/releases/tag/${encodeURIComponent(tagName)}`,
       notes: '',
       prerelease: /-/.test(latestVersion),
@@ -602,13 +608,13 @@ class AppUpdater {
       sha256Asset: {
         name: 'SHA256SUMS.txt',
         size: 0,
-        downloadUrl: `${dlBase}/SHA256SUMS.txt`,
+        downloadUrl: sumsUrl,
         digest: '',
         sha512: '',
       },
       latestYmlAsset: null,
       checkedAt: Date.now(),
-      source: 'latest.yml',
+      source: parsed ? 'latest.yml' : sumsText ? 'sha256sums' : 'github-web',
     };
   }
 

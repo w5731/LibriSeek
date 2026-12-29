@@ -123,7 +123,7 @@ async function run() {
         res.end('{}');
         return;
       }
-      if (mode === '429') {
+      if (mode === '429' || mode === '429-ia32') {
         res.writeHead(429);
         res.end('{}');
         return;
@@ -188,7 +188,17 @@ async function run() {
       res.end(payload);
       return;
     }
+    if (req.url === '/w5731/LibriSeek/releases/download/v1.3.0/LibriSeek-Setup-1.3.0-ia32.exe') {
+      res.writeHead(200, { 'Content-Length': payload.length });
+      res.end(payload);
+      return;
+    }
     if (req.url === '/w5731/LibriSeek/releases/download/v1.3.0/SHA256SUMS.txt') {
+      if (mode === '429-ia32') {
+        res.writeHead(200);
+        res.end(`${payloadSha}  LibriSeek-Setup-1.3.0-ia32.exe\n`);
+        return;
+      }
       res.writeHead(404);
       res.end();
       return;
@@ -288,6 +298,28 @@ async function run() {
     // Old 1.2.0 installer should have been cleaned up automatically
     assert(!fs.existsSync(path.join(tmpDir, 'LibriSeek-Setup-1.2.0-x64.exe')));
     assert(fs.existsSync(path.join(tmpDir, 'LibriSeek-Setup-1.3.0-x64.exe')));
+
+    // 429 rate-limit fallback for ia32 resolves exact ia32 installer & SHA256 from SHA256SUMS.txt!
+    const tmpDir32 = fs.mkdtempSync(path.join(os.tmpdir(), 'libriseek-updater32-'));
+    try {
+      const updater32 = new AppUpdater({
+        repo: 'w5731/LibriSeek',
+        apiBase: base,
+        webBase: base,
+        currentVersion: '1.0.0',
+        downloadDir: tmpDir32,
+        arch: 'ia32',
+      });
+      mode = '429-ia32';
+      webFallbackEnabled = true;
+      const info32 = await updater32.check({ force: true });
+      assert.strictEqual(info32.asset.name, 'LibriSeek-Setup-1.3.0-ia32.exe');
+      const dl32 = await updater32.download(info32);
+      assert.strictEqual(dl32.verified, true);
+      assert.strictEqual(dl32.verifiedAlgo, 'SHA256');
+    } finally {
+      fs.rmSync(tmpDir32, { recursive: true, force: true });
+    }
 
     // After app upgrades to 1.3.0, old installer file is auto-cleaned on startup
     const upgraded = new AppUpdater({

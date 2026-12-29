@@ -84,7 +84,7 @@
   function open(action) {
     pending = action || null;
     root = document.getElementById('admin');
-    if (api.update && api.update.setIdle) api.update.setIdle({ idle: false, adminOpen: true }).catch(() => {});
+    if (api.update && api.update.setIdle) api.update.setIdle({ adminOpen: true }).catch(() => {});
     const alreadyLogin = !root.classList.contains('hidden') && !token && !!root.querySelector('.admin-pwd');
     root.classList.remove('hidden');
     if (token) {
@@ -106,7 +106,7 @@
   function close() {
     teardownLogin();
     teardownUpdate();
-    if (api.update && api.update.setIdle) api.update.setIdle({ idle: false, adminOpen: false }).catch(() => {});
+    if (api.update && api.update.setIdle) api.update.setIdle({ adminOpen: false }).catch(() => {});
     if (!root) return;
     root.classList.add('hidden');
     root.innerHTML = '';
@@ -815,8 +815,9 @@
     const progFill = page.querySelector('.admin-update-progress-fill');
     const badge = page.querySelector('[data-badge=update]');
     const latest = st.latest;
-    const hasUpdate = !!(latest && latest.hasUpdate);
-    const isSkipped = !!(hasUpdate && st.skippedVersion && st.skippedVersion === latest.latestVersion);
+    const targetVersion = (latest && latest.latestVersion) || st.downloadedVersion || '';
+    const hasUpdate = !!((latest && latest.hasUpdate) || (st.status === 'downloaded' && st.downloadedPath && targetVersion));
+    const isSkipped = !!(targetVersion && st.skippedVersion && st.skippedVersion === targetVersion);
     if (checkedEl) checkedEl.textContent = formatCheckedAt(st.checkedAt);
     if (badge) {
       badge.classList.toggle('hidden', !(hasUpdate && !isSkipped));
@@ -835,15 +836,17 @@
       if (progBar) progBar.classList.remove('hidden');
     } else if (st.status === 'downloaded' && st.downloadedPath) {
       status.classList.add('ok');
-      const vStr = st.downloadedVersion || (latest && latest.latestVersion) || '';
+      const vStr = targetVersion;
       const autoHint =
-        cfg.autoUpdateMode === 'silent' && !isSkipped
+        cfg.autoCheckUpdate && cfg.autoUpdateMode === 'silent' && !isSkipped
           ? '（待机空闲时将自动静默升级）'
+          : isSkipped
+          ? '（已忽略自动更新）'
           : '';
       status.textContent = `已下载新版本 v${vStr}${st.downloadedVerified ? '（校验通过）' : ''}${autoHint}`;
       silentBtn.classList.remove('hidden');
       instBtn.classList.remove('hidden');
-      if (skipBtn && latest && latest.latestVersion) {
+      if (skipBtn && vStr) {
         skipBtn.textContent = isSkipped ? '取消忽略' : '忽略此版本';
         skipBtn.classList.remove('hidden');
       }
@@ -943,6 +946,7 @@
       if (!r.ok) return toast(page, r.message, true);
       cfg = r.data;
       page._markDirty(false);
+      if (page._lastUpdateState) renderUpdateState(page, page._lastUpdateState);
       onSaved && onSaved(cfg);
       toast(page, prevGpu !== cfg.disableGpu ? '设置已保存（渲染模式需重启生效）' : '设置已保存');
       return;
@@ -1136,7 +1140,7 @@
     if (a === 'skipUpdate') {
       if (!api.update || !api.update.skipVersion) return;
       const st = page._lastUpdateState;
-      const ver = st && st.latest && st.latest.latestVersion;
+      const ver = (st && st.latest && st.latest.latestVersion) || (st && st.downloadedVersion) || '';
       if (!ver) return;
       const nextSkip = st.skippedVersion === ver ? '' : ver;
       const r = await api.update.skipVersion(token, nextSkip);

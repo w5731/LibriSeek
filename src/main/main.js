@@ -397,9 +397,10 @@ function scheduleIdleAutoInstall(delayMs) {
         beforeQuit: () => {
           quitting = true;
           watchdog.markCleanExit(config);
+          if (win && !win.isDestroyed()) win.hide();
         },
       });
-      setTimeout(() => app.quit(), 300);
+      setTimeout(() => app.quit(), 100);
     } catch (e) {
       log.warn('unattended silent auto-update failed', e.message);
     }
@@ -787,6 +788,7 @@ ipcMain.handle(
     const prevPwd = config.get('apiPassword');
     const prevClientId = config.get('apiClientId');
     const prevClientSecret = config.get('apiClientSecret');
+    const prevAutoCheck = !!config.get('autoCheckUpdate');
     config.update(next);
     if (
       config.get('apiBase') !== prevBase ||
@@ -799,7 +801,7 @@ ipcMain.handle(
       searchEngine.clearCache();
     }
     applySystemSettings();
-    configureUpdateSchedule(false);
+    configureUpdateSchedule(!prevAutoCheck && !!config.get('autoCheckUpdate'));
     return config.publicView();
   })
 );
@@ -1106,9 +1108,10 @@ ipcMain.handle(
       beforeQuit: () => {
         quitting = true;
         watchdog.markCleanExit(config);
+        if (win && !win.isDestroyed()) win.hide();
       },
     });
-    setTimeout(() => app.quit(), 250);
+    setTimeout(() => app.quit(), 100);
     return res;
   })
 );
@@ -1122,7 +1125,7 @@ ipcMain.handle(
 );
 ipcMain.handle('update:setIdle', (_e, payload) => {
   const p = payload && typeof payload === 'object' ? payload : { idle: !!payload };
-  rendererIdle = !!p.idle;
+  if ('idle' in p) rendererIdle = !!p.idle;
   if ('adminOpen' in p) rendererAdminOpen = !!p.adminOpen;
   if (rendererIdle && !rendererAdminOpen) scheduleIdleAutoInstall(30000);
   else clearIdleInstallTimer();
