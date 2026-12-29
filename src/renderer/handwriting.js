@@ -276,8 +276,11 @@
       const d = cur.direction;
       const len = cur.length;
 
-      // Cursive enclosure bottom-closing horizontal written right-to-left (口/日/中/国)
+      // Cursive enclosure bottom-closing horizontal written right-to-left (口/日/中)
+      // Exclude fly-back before a standard right-going bottom horizontal (工/土/王/国)
+      const isFlybackBeforeHoriz = !!(next && isHorizontalRight(next.direction) && turnOut >= 140);
       const isRightToLeftClose =
+        !isFlybackBeforeHoriz &&
         prev &&
         isDownward(prev.direction) &&
         d >= 114 &&
@@ -481,8 +484,10 @@
         : decodeBase64(String(dataset.substrokes || ''));
     this.freqMap = opts.freqMap || null;
     this._dp = new Float64Array((MAX_SUBSTROKES + 1) * (MAX_SUBSTROKES + 1));
-    // Precompute effective substroke weight per template (discounts tiny serif/entry ticks < 32)
+    // Precompute effective substroke weight per template & bucket index by substroke count for fast lookup
     this.refWeights = new Float32Array(this.chars.length);
+    this.bySubCount = new Array(MAX_SUBSTROKES + 1);
+    for (let m = 0; m <= MAX_SUBSTROKES; m++) this.bySubCount[m] = [];
     for (let i = 0; i < this.chars.length; i++) {
       const entry = this.chars[i];
       const m = entry[2];
@@ -490,6 +495,7 @@
       let w = 0;
       for (let j = 0; j < m; j++) w += subWeight(this.substrokes[off + 3 * j + 1]);
       this.refWeights[i] = Math.max(1, w);
+      if (m >= 1 && m <= MAX_SUBSTROKES) this.bySubCount[m].push(i);
     }
   }
 
@@ -688,72 +694,93 @@
     const hasCleanAlt = isCursive && cleanSubs.length !== fullSubs.length;
     const bagSubs = hasCleanAlt ? cleanSubs : fullSubs;
     const alwaysBag = fullSubs.length <= 6;
+    // For heavy multi-stroke cursive input, run fast cleanSubs DP first and refine top 200 with fullSubs DP
+    const twoStageCursive = hasCleanAlt && fullSubs.length >= 11;
 
     let targetWeight = 0;
     for (let i = 0; i < bagSubs.length; i++) targetWeight += subWeight(bagSubs[i].length);
 
-    for (let idx = 0; idx < chars.length; idx++) {
-      const entry = chars[idx];
-      const refStrokes = entry[1];
-      const refSubs = entry[2];
-      if (refStrokes < minStroke || refStrokes > maxStroke) continue;
-      if (refSubs < minSub || refSubs > maxSub) continue;
+    for (let subM = minSub; subM <= maxSub; subM++) {
+      const bucket = this.bySubCount[subM];
+      if (!bucket || !bucket.length) continue;
+      for (let b = 0; b < bucket.length; b++) {
+        const idx = bucket[b];
+        const entry = chars[idx];
+        const refStrokes = entry[1];
+        if (refStrokes < minStroke || refStrokes > maxStroke) continue;
 
-      const rw = refWeights[idx];
-      const bandFull = Math.max(
-        isCursive ? 6 : 3,
-        Math.abs(fullSubs.length - refSubs) + (isCursive ? 5 : 2)
-      );
-      let dpScore = this._dpMatch(
-        fullSubs,
-        entry,
-        rw,
-        bandFull,
-        isCursive,
-        isCursive ? CURSIVE_REF_SKIP_PENALTY : BASE_SKIP_PENALTY
-      );
+        const rw = refWeights[idx];
+        let dpScore;
+        let cleanScore = null;
 
-      if (hasCleanAlt) {
-        const bandClean = Math.max(4, Math.abs(cleanSubs.length - refSubs) + 3);
-        const cleanScore = this._dpMatch(cleanSubs, entry, rw, bandClean, false, CURSIVE_REF_SKIP_PENALTY);
-        dpScore = Math.max(cleanScore * 1.04, dpScore * 0.94, cleanScore * 0.68 + dpScore * 0.34);
-      }
+        if (twoStageCursive) {
+          const bandClean = Math.max(4, Math.abs(cleanSubs.length - subM) + 3);
+          cleanScore = this._dpMatch(cleanSubs, entry, rw, bandClean, false, CURSIVE_REF_SKIP_PENALTY);
+          dpScore = cleanScore * 1.04;
+        } else {
+          const bandFull = Math.max(
+            isCursive ? 6 : 3,
+            Math.abs(fullSubs.length - subM) + (isCursive ? 5 : 2)
+          );
+          dpScore = this._dpMatch(
+            fullSubs,
+            entry,
+            rw,
+            bandFull,
+            isCursive,
+            isCursive ? CURSIVE_REF_SKIP_PENALTY : BASE_SKIP_PENALTY
+          );
 
-      if (!isCursive && refStrokes === S && S < CORRECT_STROKE_CAP) {
-        dpScore += (0.06 * (CORRECT_STROKE_CAP - S)) / CORRECT_STROKE_CAP;
-      } else if (isCursive && Math.abs(refStrokes - estS) <= 1 && estS < 12) {
-        dpScore += 0.035;
-      }
+          if (hasCleanAlt) {
+            const bandClean = Math.max(4, Math.abs(cleanSubs.length - subM) + 3);
+            cleanScore = this._dpMatch(cleanSubs, entry, rw, bandClean, false, CURSIVE_REF_SKIP_PENALTY);
+            dpScore = Math.max(cleanScore * 1.04, dpScore * 0.94, cleanScore * 0.68 + dpScore * 0.34);
+          }
+        }
 
-      // Compare effective stroke weight instead of raw substroke count (ignores tiny entry ticks)
-      dpScore -= Math.abs(rw - targetWeight) * (isCursive ? 0.02 : 0.028);
+        if (!isCursive && refStrokes === S && S < CORRECT_STROKE_CAP) {
+          dpScore += (0.06 * (CORRECT_STROKE_CAP - S)) / CORRECT_STROKE_CAP;
+        } else if (isCursive && Math.abs(refStrokes - estS) <= 1 && estS < 12) {
+          dpScore += 0.035;
+        }
 
-      let roughScore = dpScore;
-      let bagScore = null;
-      if (alwaysBag) {
-        bagScore = this._spatialBagScore(bagSubs, entry, rw);
-        roughScore = Math.max(dpScore, dpScore * 0.4 + bagScore * 0.6);
-      }
+        // Compare effective stroke weight instead of raw substroke count (ignores tiny entry ticks)
+        dpScore -= Math.abs(rw - targetWeight) * (isCursive ? 0.02 : 0.028);
 
-      const ch = entry[0];
-      const prev = bestByChar.get(ch);
-      if (!prev || roughScore > prev.rawScore) {
-        bestByChar.set(ch, { character: ch, entry, rw, rawScore: roughScore, dpScore, bagScore });
+        let roughScore = dpScore;
+        let bagScore = null;
+        if (alwaysBag) {
+          bagScore = this._spatialBagScore(bagSubs, entry, rw);
+          roughScore = Math.max(dpScore, dpScore * 0.4 + bagScore * 0.6);
+        }
+
+        const ch = entry[0];
+        const prev = bestByChar.get(ch);
+        if (!prev || roughScore > prev.rawScore) {
+          bestByChar.set(ch, { character: ch, entry, rw, rawScore: roughScore, dpScore, cleanScore, bagScore });
+        }
       }
     }
 
     const candidates = Array.from(bestByChar.values());
     candidates.sort((a, b) => b.rawScore - a.rawScore);
-    const shortlist = candidates.slice(0, poolSize);
+    const shortlist = candidates.slice(0, twoStageCursive ? Math.max(poolSize, 180) : poolSize);
 
     const bagWeight = isCursive ? 0.36 : 0.22;
 
     for (let i = 0; i < shortlist.length; i++) {
       const item = shortlist[i];
+      if (twoStageCursive && item.cleanScore != null) {
+        const subM = item.entry[2];
+        const bandFull = Math.max(6, Math.abs(fullSubs.length - subM) + 5);
+        const fullDp = this._dpMatch(fullSubs, item.entry, item.rw, bandFull, true, CURSIVE_REF_SKIP_PENALTY);
+        const blendedDp = Math.max(item.cleanScore * 1.04, fullDp * 0.94, item.cleanScore * 0.68 + fullDp * 0.34);
+        const strokeAdj = Math.abs(item.entry[1] - estS) <= 1 && estS < 12 ? 0.035 : 0;
+        item.dpScore = blendedDp + strokeAdj - Math.abs(item.rw - targetWeight) * 0.02;
+      }
       const spatial = item.bagScore != null ? item.bagScore : this._spatialBagScore(bagSubs, item.entry, item.rw);
       const freq = this._freqBonus(item.character);
       const blended = item.dpScore * (1 - bagWeight) + spatial * bagWeight;
-      // If spatial score is very strong (e.g. stroke-order swap / cursive reorder), allow it to lift the candidate
       const reorderLift = spatial >= 0.72 ? spatial * 0.86 + Math.max(-0.2, item.dpScore) * 0.14 - 0.05 : -1e9;
       const base = Math.max(blended, item.dpScore * 0.35 + spatial * 0.65, reorderLift);
       item.score = base + freq;
