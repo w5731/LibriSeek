@@ -162,6 +162,21 @@ assert(j3[0].corrected === 'jintianzaoshanghao', 'jintianzoashanghao should repo
 const j4 = ime.candidates("jin'tian'zao'shang'hao", 20);
 assert.strictEqual(j4[0].word, '今天早上好', "jin'tian'zao'shang'hao with manual ' splits should rank 今天早上好 #1");
 
+const j5 = ime.candidates('jintianzaoshnahao', 20);
+assert.strictEqual(j5[0].word, '今天早上好', `jintianzaoshnahao broken typo should rank 今天早上好 #1, got ${j5[0] && j5[0].word}`);
+
+const j6 = ime.candidates("jin'tian'zoa'shang'hao", 20);
+assert.strictEqual(j6[0].word, '今天早上好', `manual split with broken typo should recover 今天早上好 #1, got ${j6[0] && j6[0].word}`);
+
+// T9 full single-char coverage (no 18-char truncation) & T9 multi-word sentence
+const t9Yi = ime.t9Candidates('94', '', 200);
+assert(t9Yi.candidates.length >= 120, `T9 94 should not truncate at 18 chars, got ${t9Yi.candidates.length}`);
+const t9Long = ime.t9Candidates('546842692674264426', '', 20);
+assert(
+  t9Long.candidates[0] && t9Long.candidates[0].word.length >= 5,
+  `T9 long sentence should compose full sentence, got ${t9Long.candidates[0] && t9Long.candidates[0].word}`
+);
+
 expectIn('woshifujianshifandaxuefushuzhongxuexuesheng', '我是福建师范大学附属中学学生', 2);
 expectIn('woxiangzhaoyibenguanyuwulixuedeshu', '我想找一本关于物理学的书', 2);
 expectIn('pingfandeshjei', '平凡的世界', 2);

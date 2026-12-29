@@ -495,18 +495,26 @@
   PinyinIME.prototype._sentenceInfo = function (tokens, useFuzzy) {
     const n = tokens.length;
     if (!n) return null;
+    const isPureAbbrev = n >= 2 && tokens.every((t) => !t.full && t.t.length === 1);
     const best = new Array(n + 1).fill(null);
     best[0] = { score: 0, text: '', wordCount: 0, singleCount: 0, fuzzyCount: 0 };
     for (let i = 0; i < n; i++) {
       if (!best[i]) continue;
       for (let len = 1; len <= Math.min(this.maxWord, n - i); len++) {
+        // Penalize non-final broken/partial fragments (e.g. "sh" in "shna") so typo repairs cleanly outrank them
+        let brokenPen = 0;
+        if (!isPureAbbrev) {
+          for (let k = i; k < i + len; k++) {
+            if (!tokens[k].full && k < n - 1) brokenPen += 3.8;
+          }
+        }
         const exact = this._lookup(tokens, i, len, 1)[0];
         let bestCand = null;
         let bestStep = -Infinity;
         let bestFuzzy = 0;
 
         if (exact) {
-          const step = Math.log(exact.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2);
+          const step = Math.log(exact.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2) - brokenPen;
           bestCand = exact;
           bestStep = step;
         }
@@ -514,7 +522,7 @@
           const fh = this._lookupFuzzy(tokens, i, len, 1)[0];
           if (fh && fh.entry) {
             const fPen = fh.fuzzyCount * (len > 1 ? 2.6 : 4.2);
-            const fStep = Math.log(fh.entry.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2) - fPen;
+            const fStep = Math.log(fh.entry.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2) - fPen - brokenPen;
             if (fStep > bestStep) {
               bestCand = fh.entry;
               bestStep = fStep;
@@ -841,11 +849,9 @@
     const needsCorrection =
       this.correctEnabled &&
       cleanLen >= 3 &&
-      !input.includes("'") &&
       !(isPureInitials && base.exactWhole.length > 0) &&
       (origBroken > 0 ||
-        softTypoCheck ||
-        (base.whole.length === 0 && !hasCleanStrongSentence));
+        (!input.includes("'") && (softTypoCheck || (base.whole.length === 0 && !hasCleanStrongSentence))));
 
     const repairedWholeHits = [];
     const repairedSentHits = [];
@@ -1010,10 +1016,10 @@
       })
       .slice(0, 8);
 
-    // Segment digits into syllable-digit tokens.
+    // Segment digits into syllable-digit tokens (supports up to 14 syllables for T9 sentences).
     const segs = [];
     function walk(pos, acc) {
-      if (segs.length >= 28 || acc.length > 8) return;
+      if (segs.length >= 28 || acc.length > 14) return;
       if (pos === digits.length) {
         segs.push(acc.slice());
         return;
@@ -1052,10 +1058,10 @@
     walk(0, []);
     segs.sort((a, b) => a.length - b.length);
 
-    function matchT9Entry(e, seg, count) {
+    function matchT9Entry(e, seg, start, count) {
       if (e.syl.length !== count) return false;
       for (let i = 0; i < count; i++) {
-        const tok = seg[i];
+        const tok = seg[start + i];
         const s = e.syl[i];
         if (tok.locked) {
           if (s !== tok.locked) return false;
@@ -1084,9 +1090,10 @@
       let partial = 0;
       for (const t of seg) if (!t.full) partial++;
       const penalty = Math.pow(0.45, partial);
+      const hitCap = seg.length === 1 ? Math.max(limit, 240) : 18;
       let hits = 0;
-      for (let i = 0; i < bucket.length && hits < 18; i++) {
-        if (matchT9Entry(bucket[i], seg, seg.length)) {
+      for (let i = 0; i < bucket.length && hits < hitCap; i++) {
+        if (matchT9Entry(bucket[i], seg, 0, seg.length)) {
           whole.push({ word: bucket[i].word, s: bucket[i].w * penalty });
           hits++;
         }
@@ -1166,8 +1173,40 @@
       if (out.length >= limit) return { syllables, candidates: out };
     }
 
-    // Prefix matches from the top segmentation.
+    // T9 full-coverage sentence DP for multi-word T9 inputs (e.g. 546842692674264426 -> 今天早上好)
     const top = segs[0] || [];
+    if (top.length > 1) {
+      const n = top.length;
+      const dp = new Array(n + 1).fill(null);
+      dp[0] = { score: 0, text: '' };
+      for (let i = 0; i < n; i++) {
+        if (!dp[i]) continue;
+        for (let len = 1; len <= Math.min(this.maxWord, n - i); len++) {
+          const t2 = len >= 2 ? top[i].d[0] + top[i + 1].d[0] : top[i].d[0];
+          const bucket = this.t9Buckets.get(t2);
+          if (!bucket) continue;
+          let found = null;
+          for (let b = 0; b < bucket.length; b++) {
+            if (matchT9Entry(bucket[b], top, i, len)) {
+              found = bucket[b];
+              break;
+            }
+          }
+          if (!found) continue;
+          const step = Math.log(found.w + 1) - 14.5 + (len > 1 ? (len - 1) * 3.8 : -2.2);
+          const nextScore = dp[i].score + step;
+          if (!dp[i + len] || dp[i + len].score < nextScore) {
+            dp[i + len] = { score: nextScore, text: dp[i].text + found.word };
+          }
+        }
+      }
+      if (dp[n] && dp[n].text) {
+        add(dp[n].text, digits.length);
+        if (out.length >= limit) return { syllables, candidates: out };
+      }
+    }
+
+    // Prefix matches from the top segmentation.
     for (let count = Math.min(this.maxWord, top.length - 1); count >= 1; count--) {
       const t2 = count >= 2 ? top[0].d[0] + top[1].d[0] : top[0].d[0];
       const bucket = this.t9Buckets.get(t2);
@@ -1175,9 +1214,9 @@
       let consumed = 0;
       for (let i = 0; i < count; i++) consumed += top[i].d.length;
       let hits = 0;
-      const cap = count === 1 ? limit : 10;
+      const cap = count === 1 ? Math.max(limit, 160) : 10;
       for (let i = 0; i < bucket.length && hits < cap; i++) {
-        if (matchT9Entry(bucket[i], top, count)) {
+        if (matchT9Entry(bucket[i], top, 0, count)) {
           add(bucket[i].word, consumed);
           hits++;
           if (out.length >= limit) return { syllables, candidates: out };

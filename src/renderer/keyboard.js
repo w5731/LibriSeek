@@ -456,6 +456,11 @@
         this._updateCompose();
       } else t.insert(' ');
     } else if (k === 'submit') {
+      if (this.mode === 'hw' && this._hwRecTimer) {
+        clearTimeout(this._hwRecTimer);
+        this._hwRecTimer = null;
+        this._recognize();
+      }
       if (this.mode === 'hw' && this.strokes.length && this.cands.length) this._pick(0);
       this._commitCompose(true);
       this.assoc = null;
@@ -530,6 +535,10 @@
         this.assoc = null;
         this._renderCands();
       } else if (!this.compose) return false;
+    } else if (this.mode === 'py' && this.compose && (key === '=' || key === 'PageDown')) {
+      this.candList.scrollBy({ left: Math.max(180, this.candList.clientWidth * 0.72), behavior: 'smooth' });
+    } else if (this.mode === 'py' && this.compose && (key === '-' || key === 'PageUp')) {
+      this.candList.scrollBy({ left: -Math.max(180, this.candList.clientWidth * 0.72), behavior: 'smooth' });
     } else if (this.mode === 'py' && this.compose && /^[1-9]$/.test(key)) {
       this._pick(Number(key) - 1);
     } else if (key.length === 1) {
@@ -545,6 +554,12 @@
 
   Keyboard.prototype.composing = function () {
     if (this.mode === 't9' && this.t9Locked) return this.t9Locked + '·' + this.compose;
+    if (this.mode === 'py' && this.compose && this.ime && typeof this.ime.describeSegmentation === 'function') {
+      const info = this.ime.describeSegmentation(this.compose);
+      if (info && info.formatted) {
+        return info.formatted + (this.compose.endsWith("'") ? "'" : '');
+      }
+    }
     return this.compose;
   };
 
@@ -744,7 +759,22 @@
         gap.addEventListener('click', () => this._toggleManualSplit(i));
         this.pyTokens.append(gap);
       }
-      this.pyTokens.append(el('span', 'py-ch', letters[i]));
+      const chSpan = el('span', 'py-ch', letters[i]);
+      chSpan.title = '点击字母左右边缘快速手动分词';
+      chSpan.addEventListener('click', (ev) => {
+        if (letters.length < 2) return;
+        const rect = chSpan.getBoundingClientRect();
+        const isRightHalf = ev.clientX >= rect.left + rect.width / 2;
+        const boundary = isRightHalf ? i + 1 : i;
+        if (boundary > 0 && boundary < letters.length) {
+          this._toggleManualSplit(boundary);
+        } else if (i === 0 && letters.length > 1) {
+          this._toggleManualSplit(1);
+        } else if (i === letters.length - 1 && i > 0) {
+          this._toggleManualSplit(i);
+        }
+      });
+      this.pyTokens.append(chSpan);
     }
     if (raw.endsWith("'")) {
       const trail = el('button', 'py-gap manual trailing', "'");
@@ -879,6 +909,11 @@
     this.candPanel.append(head, this.candPanelGrid);
     this._appendPanelBatch(140);
     this.candPanel.scrollTop = 0;
+    if (this.candBar && this.candBar.offsetHeight > 0) {
+      this.candPanel.style.top = `${this.candBar.offsetTop + this.candBar.offsetHeight + 6}px`;
+    } else {
+      this.candPanel.style.top = '';
+    }
     this.candPanel.classList.remove('hidden');
     this.candMore.textContent = '收起';
     this.candMore.setAttribute('aria-expanded', 'true');
@@ -919,12 +954,17 @@
   Keyboard.prototype._bindCanvas = function () {
     const c = this.canvas;
     let cur = null;
+    this._hwRecTimer = null;
     const pt = (e) => {
       const r = c.getBoundingClientRect();
-      return [e.clientX - r.left, e.clientY - r.top];
+      const x = Math.max(0, Math.min(r.width, e.clientX - r.left));
+      const y = Math.max(0, Math.min(r.height, e.clientY - r.top));
+      return [x, y];
     };
     c.addEventListener('pointerdown', (e) => {
       if (!this.ctx) this._sizeCanvas();
+      clearTimeout(this._hwRecTimer);
+      this._hwRecTimer = null;
       try {
         c.setPointerCapture(e.pointerId);
       } catch (_) {}
@@ -946,7 +986,11 @@
       if (!cur) return;
       if (cur.length === 1) cur.push([cur[0][0] + 1, cur[0][1] + 1]);
       cur = null;
-      this._recognize();
+      clearTimeout(this._hwRecTimer);
+      this._hwRecTimer = setTimeout(() => {
+        this._hwRecTimer = null;
+        this._recognize();
+      }, 28);
     };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
@@ -960,18 +1004,26 @@
     if (!ctx || pts.length < 2) return;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#202420';
-    ctx.lineWidth = 6.5;
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-      const my = (pts[i][1] + pts[i + 1][1]) / 2;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    ctx.strokeStyle = '#1b2621';
+    let prevX = pts[0][0];
+    let prevY = pts[0][1];
+    let prevW = 6.2;
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i];
+      const mx = i < pts.length - 1 ? (p[0] + pts[i + 1][0]) / 2 : p[0];
+      const my = i < pts.length - 1 ? (p[1] + pts[i + 1][1]) / 2 : p[1];
+      const segDist = Math.hypot(p[0] - prevX, p[1] - prevY);
+      const targetW = Math.max(4.8, Math.min(7.4, 7.2 - segDist * 0.08));
+      const w = prevW * 0.65 + targetW * 0.35;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(p[0], p[1], mx, my);
+      ctx.stroke();
+      prevX = mx;
+      prevY = my;
+      prevW = w;
     }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last[0], last[1]);
-    ctx.stroke();
   };
 
   Keyboard.prototype._redraw = function () {
@@ -1003,6 +1055,8 @@
   };
 
   Keyboard.prototype._clearPad = function () {
+    clearTimeout(this._hwRecTimer);
+    this._hwRecTimer = null;
     this.strokes = [];
     if (this.hwHint) this.hwHint.classList.remove('hidden');
     if (this.hwTipEl) this.hwTipEl.textContent = '支持连笔书写';
