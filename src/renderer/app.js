@@ -2187,12 +2187,18 @@
     updateClock();
     $('attract').classList.remove('hidden', 'leaving');
     $('idleToast').classList.add('hidden');
+    if (window.api && window.api.update && window.api.update.setIdle) {
+      window.api.update.setIdle({ idle: true }).catch(() => {});
+    }
     if (needsReload) loadHome();
   }
 
   function hideAttract() {
     state.attract = false;
     state.lastActive = Date.now();
+    if (window.api && window.api.update && window.api.update.setIdle) {
+      window.api.update.setIdle({ idle: false }).catch(() => {});
+    }
     const a = $('attract');
     a.classList.add('leaving');
     setTimeout(() => {

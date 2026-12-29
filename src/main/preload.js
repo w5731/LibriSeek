@@ -29,7 +29,9 @@ contextBridge.exposeInMainWorld('api', {
     check: invoke('update:check'),
     download: invoke('update:download'),
     install: invoke('update:install'),
+    skipVersion: invoke('update:skipVersion'),
     openRelease: invoke('update:openRelease'),
+    setIdle: invoke('update:setIdle'),
     onProgress: (cb) => {
       const fn = (_e, data) => cb(data);
       ipcRenderer.on('update:progress', fn);
@@ -39,6 +41,11 @@ contextBridge.exposeInMainWorld('api', {
       const fn = (_e, data) => cb(data);
       ipcRenderer.on('update:available', fn);
       return () => ipcRenderer.removeListener('update:available', fn);
+    },
+    onState: (cb) => {
+      const fn = (_e, data) => cb(data);
+      ipcRenderer.on('update:state', fn);
+      return () => ipcRenderer.removeListener('update:state', fn);
     },
   },
   clipboard: {

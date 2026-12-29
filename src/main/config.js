@@ -29,6 +29,10 @@ const DEFAULTS = {
   preventSleep: true,
   disableGpu: false,
   autoCheckUpdate: true,
+  autoUpdateMode: 'silent', // 'notify' | 'download' | 'silent'
+  updateCheckIntervalHours: 6,
+  updateIncludePrerelease: false,
+  updateMirror: '',
   aiEnabled: true,
   aiApiBase: '',
   aiApiKey: '',
@@ -42,9 +46,10 @@ const DEFAULTS = {
   adminHash: null,
 };
 
-const BOOL_KEYS = ['useBuiltinSlides', 'clockOnAttract', 'alwaysOnTop', 'fullscreen', 'autoStart', 'watchdog', 'preventSleep', 'disableGpu', 'autoCheckUpdate', 'aiEnabled', 'aiWebSearchEnabled'];
-const STR_KEYS = ['apiBase', 'apiUser', 'apiPassword', 'apiClientId', 'apiClientSecret', 'libraryName', 'libraryMotto', 'slideTitle', 'slideSubtitle', 'customIcon', 'locationGuide', 'aiApiBase', 'aiApiKey', 'aiModel', 'aiSystemPrompt', 'aiWebSearchProvider', 'aiWebSearchApiBase', 'aiWebSearchApiKey'];
+const BOOL_KEYS = ['useBuiltinSlides', 'clockOnAttract', 'alwaysOnTop', 'fullscreen', 'autoStart', 'watchdog', 'preventSleep', 'disableGpu', 'autoCheckUpdate', 'updateIncludePrerelease', 'aiEnabled', 'aiWebSearchEnabled'];
+const STR_KEYS = ['apiBase', 'apiUser', 'apiPassword', 'apiClientId', 'apiClientSecret', 'libraryName', 'libraryMotto', 'slideTitle', 'slideSubtitle', 'customIcon', 'locationGuide', 'autoUpdateMode', 'updateMirror', 'aiApiBase', 'aiApiKey', 'aiModel', 'aiSystemPrompt', 'aiWebSearchProvider', 'aiWebSearchApiBase', 'aiWebSearchApiKey'];
 const VALID_WEB_SEARCH_PROVIDERS = new Set(['auto', 'bing_rss', 'bocha', 'tavily', 'zhipu', 'serper', 'searxng']);
+const VALID_AUTO_UPDATE_MODES = new Set(['notify', 'download', 'silent']);
 
 class Config {
   constructor(dir) {
@@ -67,6 +72,7 @@ class Config {
   _sanitize() {
     this.data.idleSeconds = clampInt(this.data.idleSeconds, 20, 3600, DEFAULTS.idleSeconds);
     this.data.slideSeconds = clampInt(this.data.slideSeconds, 3, 120, DEFAULTS.slideSeconds);
+    this.data.updateCheckIntervalHours = clampInt(this.data.updateCheckIntervalHours, 1, 168, DEFAULTS.updateCheckIntervalHours);
     this.data.aiMaxToolRounds = clampInt(this.data.aiMaxToolRounds, 1, 10, DEFAULTS.aiMaxToolRounds);
     if (!Array.isArray(this.data.slides)) this.data.slides = [];
     this.data.slides = this.data.slides
@@ -76,6 +82,9 @@ class Config {
     this.data.customIcon = iconName && fs.existsSync(path.join(this.iconsDir, iconName)) ? iconName : '';
     for (const k of BOOL_KEYS) this.data[k] = !!this.data[k];
     for (const k of STR_KEYS) if (typeof this.data[k] !== 'string') this.data[k] = DEFAULTS[k];
+    if (!VALID_AUTO_UPDATE_MODES.has(this.data.autoUpdateMode)) this.data.autoUpdateMode = DEFAULTS.autoUpdateMode;
+    this.data.updateMirror = String(this.data.updateMirror || '').trim().replace(/\/+$/, '');
+    if (this.data.updateMirror && !/^https:\/\/[^/\s]+/i.test(this.data.updateMirror)) this.data.updateMirror = '';
     if (!/^https?:\/\//i.test(this.data.apiBase)) this.data.apiBase = DEFAULTS.apiBase;
     this.data.aiApiBase = String(this.data.aiApiBase || '').trim().replace(/\/+$/, '');
     if (this.data.aiApiBase && !/^https?:\/\/[^/\s]+/i.test(this.data.aiApiBase)) this.data.aiApiBase = '';
@@ -112,6 +121,15 @@ class Config {
         this.data.idleSeconds = clampInt(patch[key], 20, 3600, this.data.idleSeconds);
       } else if (key === 'slideSeconds') {
         this.data.slideSeconds = clampInt(patch[key], 3, 120, this.data.slideSeconds);
+      } else if (key === 'updateCheckIntervalHours') {
+        this.data.updateCheckIntervalHours = clampInt(patch[key], 1, 168, this.data.updateCheckIntervalHours);
+      } else if (key === 'autoUpdateMode') {
+        const v = String(patch[key] || '').trim().toLowerCase();
+        this.data.autoUpdateMode = VALID_AUTO_UPDATE_MODES.has(v) ? v : DEFAULTS.autoUpdateMode;
+      } else if (key === 'updateMirror') {
+        const v = String(patch[key] || '').trim().replace(/\/+$/, '');
+        if (v && !/^https:\/\/[^/\s]+/i.test(v)) throw new Error('更新加速地址需以 https:// 开头（留空则直连 GitHub）');
+        this.data.updateMirror = v;
       } else if (key === 'aiMaxToolRounds') {
         this.data.aiMaxToolRounds = clampInt(patch[key], 1, 10, this.data.aiMaxToolRounds);
       } else if (key === 'slides') {

@@ -26,7 +26,12 @@ const updater = new AppUpdater({
   currentVersion: app.getVersion(),
   downloadDir: path.join(userData, 'updates'),
   arch: process.arch,
+  mirror: config.get('updateMirror'),
   log,
+  onStateChange: (st) => {
+    if (win && !win.isDestroyed()) win.webContents.send('update:state', st);
+    refreshTrayMenu();
+  },
 });
 const args = process.argv.slice(1);
 const shotDir = (args.find((a) => a.startsWith('--shot=')) || '').slice(7);
@@ -59,6 +64,11 @@ let dialogOpen = false;
 let adminToken = null;
 let enforceTimer = null;
 let applyingLock = false;
+let updateInitTimer = null;
+let updateIntervalTimer = null;
+let idleInstallTimer = null;
+let rendererIdle = false;
+let rendererAdminOpen = false;
 
 process.on('uncaughtException', (e) => log.error('uncaught', e));
 process.on('unhandledRejection', (e) => log.error('unhandledRejection', e));
@@ -124,25 +134,19 @@ function start() {
   createWindow();
   createTray();
   setInterval(guard, 1500);
-  if (config.get('autoCheckUpdate') && !shotDir) {
-    setTimeout(() => {
-      updater.check().then((res) => {
-        if (res && res.hasUpdate && win && !win.isDestroyed()) {
-          win.webContents.send('update:available', updater.getState());
-        }
-      }).catch((e) => log.warn('auto update check failed', e.message));
-    }, 15000);
-  }
+  configureUpdateSchedule(true);
 
   powerMonitor.on('unlock-screen', () => {
     log.info('screen unlocked');
     applySystemSettings();
     showWindow();
+    maybeResumeUpdateCheck();
   });
   powerMonitor.on('resume', () => {
     log.info('system resumed');
     applySystemSettings();
     showWindow();
+    maybeResumeUpdateCheck();
   });
 
   const handleDisplayChange = () => {
@@ -328,6 +332,29 @@ function createWindow() {
   if (shotDir && !app.isPackaged) require('../../test/shots').run(win, shotDir, () => quit());
 }
 
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const st = updater.getState();
+  let updateLabel = '检查更新…';
+  if (st.status === 'checking') updateLabel = '正在检查更新…';
+  else if (st.status === 'downloading') updateLabel = '正在后台下载更新…';
+  else if (st.status === 'downloaded' && st.downloadedVersion) {
+    updateLabel = `新版本 v${st.downloadedVersion} 已就绪（管理设置）`;
+  } else if (st.latest && st.latest.hasUpdate) {
+    updateLabel = `发现新版本 ${st.latest.tagName || 'v' + st.latest.latestVersion}（管理设置）`;
+  }
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示查询界面', click: () => showWindow() },
+      { label: '回到待机轮播', click: () => sendAttract() },
+      { label: updateLabel, click: () => openAdmin('kiosk') },
+      { label: '管理设置…', click: () => openAdmin() },
+      { type: 'separator' },
+      { label: '退出…', click: () => openAdmin('quit') },
+    ])
+  );
+}
+
 function createTray() {
   try {
     tray = new Tray(resolveAppIconImage().resize({ width: 16, height: 16 }));
@@ -336,16 +363,108 @@ function createTray() {
     return;
   }
   tray.setToolTip('LibriSeek 图书查询终端');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '显示查询界面', click: () => showWindow() },
-      { label: '回到待机轮播', click: () => sendAttract() },
-      { label: '管理设置…', click: () => openAdmin() },
-      { type: 'separator' },
-      { label: '退出…', click: () => openAdmin('quit') },
-    ])
-  );
+  refreshTrayMenu();
   tray.on('click', () => showWindow());
+}
+
+function clearIdleInstallTimer() {
+  if (idleInstallTimer) {
+    clearTimeout(idleInstallTimer);
+    idleInstallTimer = null;
+  }
+}
+
+function canExecuteIdleAutoInstall() {
+  if (!app.isPackaged || isDev || shotDir || quitting || dialogOpen || desktopUntil) return false;
+  if (!config.get('autoCheckUpdate') || config.get('autoUpdateMode') !== 'silent') return false;
+  if (!rendererIdle || rendererAdminOpen) return false;
+  const st = updater.getState();
+  return !!(st.status === 'downloaded' && updater.canAutoInstall(st.downloadedVersion));
+}
+
+function scheduleIdleAutoInstall(delayMs) {
+  clearIdleInstallTimer();
+  if (!canExecuteIdleAutoInstall()) return;
+  idleInstallTimer = setTimeout(() => {
+    idleInstallTimer = null;
+    if (!canExecuteIdleAutoInstall()) return;
+    const st = updater.getState();
+    log.info('starting unattended silent auto-update to v' + st.downloadedVersion);
+    try {
+      updater.install(null, {
+        silent: true,
+        isAuto: true,
+        beforeQuit: () => {
+          quitting = true;
+          watchdog.markCleanExit(config);
+        },
+      });
+      setTimeout(() => app.quit(), 300);
+    } catch (e) {
+      log.warn('unattended silent auto-update failed', e.message);
+    }
+  }, delayMs == null ? 30000 : delayMs);
+}
+
+async function runAutoUpdateCycle(reason) {
+  if (shotDir || quitting || !config.get('autoCheckUpdate')) return;
+  updater.setMirror(config.get('updateMirror'));
+  try {
+    const info = await updater.check({ includePrerelease: !!config.get('updateIncludePrerelease') });
+    if (!info || !info.hasUpdate) return;
+    if (updater.isVersionSkipped(info.latestVersion)) {
+      log.info(`auto update skipped version v${info.latestVersion} (${reason})`);
+      return;
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('update:available', updater.getState());
+    }
+    const mode = config.get('autoUpdateMode') || 'silent';
+    if ((mode === 'download' || mode === 'silent') && info.asset && !updater.getState().busy) {
+      log.info(`auto downloading update v${info.latestVersion} (${reason}, mode=${mode})`);
+      await updater.download(info, (ev) => {
+        if (win && !win.isDestroyed()) win.webContents.send('update:progress', ev);
+      });
+      if (mode === 'silent') {
+        scheduleIdleAutoInstall(30000);
+      }
+    }
+  } catch (e) {
+    log.warn(`auto update cycle (${reason}) failed`, e.message);
+  }
+}
+
+function configureUpdateSchedule(runStartupCheck) {
+  clearTimeout(updateInitTimer);
+  clearInterval(updateIntervalTimer);
+  updateInitTimer = null;
+  updateIntervalTimer = null;
+  updater.setMirror(config.get('updateMirror'));
+  if (shotDir || !config.get('autoCheckUpdate')) {
+    clearIdleInstallTimer();
+    return;
+  }
+  const hours = Math.max(1, Math.min(168, Number(config.get('updateCheckIntervalHours')) || 6));
+  const intervalMs = hours * 3600 * 1000;
+  if (runStartupCheck) {
+    updateInitTimer = setTimeout(() => {
+      updateInitTimer = null;
+      runAutoUpdateCycle('startup');
+    }, 15000);
+  }
+  updateIntervalTimer = setInterval(() => {
+    runAutoUpdateCycle('interval');
+  }, intervalMs);
+  scheduleIdleAutoInstall(30000);
+}
+
+function maybeResumeUpdateCheck() {
+  if (shotDir || !config.get('autoCheckUpdate')) return;
+  const st = updater.getState();
+  const elapsed = Date.now() - (st.checkedAt || 0);
+  if (elapsed >= 3600 * 1000) {
+    setTimeout(() => runAutoUpdateCycle('resume'), 10000);
+  }
 }
 
 function sendAttract() {
@@ -680,6 +799,7 @@ ipcMain.handle(
       searchEngine.clearCache();
     }
     applySystemSettings();
+    configureUpdateSchedule(false);
     return config.publicView();
   })
 );
@@ -957,7 +1077,9 @@ ipcMain.handle(
   'update:check',
   safe(async (token, opts) => {
     requireAdmin(token);
-    const info = await updater.check(opts || {});
+    updater.setMirror(config.get('updateMirror'));
+    const p = Object.assign({ includePrerelease: !!config.get('updateIncludePrerelease'), force: true }, opts || {});
+    const info = await updater.check(p);
     return { info, state: updater.getState() };
   })
 );
@@ -965,6 +1087,7 @@ ipcMain.handle(
   'update:download',
   safe(async (token) => {
     requireAdmin(token);
+    updater.setMirror(config.get('updateMirror'));
     const res = await updater.download(null, (ev) => {
       if (win && !win.isDestroyed()) win.webContents.send('update:progress', ev);
     });
@@ -975,9 +1098,11 @@ ipcMain.handle(
   'update:install',
   safe((token, opts) => {
     requireAdmin(token);
+    clearIdleInstallTimer();
     const p = opts || {};
     const res = updater.install(null, {
       silent: !!p.silent,
+      isAuto: false,
       beforeQuit: () => {
         quitting = true;
         watchdog.markCleanExit(config);
@@ -987,6 +1112,22 @@ ipcMain.handle(
     return res;
   })
 );
+ipcMain.handle(
+  'update:skipVersion',
+  safe((token, version) => {
+    requireAdmin(token);
+    clearIdleInstallTimer();
+    return updater.skipVersion(version || '');
+  })
+);
+ipcMain.handle('update:setIdle', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : { idle: !!payload };
+  rendererIdle = !!p.idle;
+  if ('adminOpen' in p) rendererAdminOpen = !!p.adminOpen;
+  if (rendererIdle && !rendererAdminOpen) scheduleIdleAutoInstall(30000);
+  else clearIdleInstallTimer();
+  return true;
+});
 ipcMain.handle(
   'update:openRelease',
   safe(async (token, url) => {
