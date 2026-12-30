@@ -168,6 +168,10 @@ assert.strictEqual(j5[0].word, '今天早上好', `jintianzaoshnahao broken typo
 const j6 = ime.candidates("jin'tian'zoa'shang'hao", 20);
 assert.strictEqual(j6[0].word, '今天早上好', `manual split with broken typo should recover 今天早上好 #1, got ${j6[0] && j6[0].word}`);
 
+const j7 = ime.candidates("nih'a", 10);
+assert(!j7[0].corrected, "manual split nih'a should not be falsely over-corrected to nia");
+assert.strictEqual(j7[0].word, '你好啊', `nih'a should give 你好啊 #1, got ${j7[0] && j7[0].word}`);
+
 // T9 full single-char coverage (no 18-char truncation) & T9 multi-word sentence
 const t9Yi = ime.t9Candidates('94', '', 200);
 assert(t9Yi.candidates.length >= 120, `T9 94 should not truncate at 18 chars, got ${t9Yi.candidates.length}`);

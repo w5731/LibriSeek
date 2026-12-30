@@ -11,6 +11,8 @@
     shift: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l8 8h-5v8H9v-8H4z"/></svg>',
     search: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>',
     hide: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    chevDown: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
     left: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="5" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
     center: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="8.5" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
     right: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>',
@@ -123,28 +125,35 @@
     }
     this.toolbar.append(modeTabs, tools);
 
-    // Dedicated interactive pinyin segmentation bar (top layer, full width, click-to-split)
+    // Unified minimal candidate stage (single clean surface, no nested boxes)
+    this.candStage = el('div', 'cand-stage');
+
+    // Minimal frameless pinyin segmentation line (shown cleanly inside top of candStage when composing)
     this.pyStrip = el('div', 'py-strip hidden');
     this.pyScroll = el('div', 'py-scroll');
     this.pyTokens = el('div', 'py-tokens');
     this.pyScroll.append(this.pyTokens);
     this.pyActions = el('div', 'py-actions');
-    this.pyFixBtn = el('button', 'py-fix-pill hidden');
-    this.pyFixBtn.type = 'button';
-    this.pyFixBtn.title = '点击采纳纠错拼音';
-    this.pyFixBtn.addEventListener('click', () => this._applyCorrection());
-    this.pyUnsplitBtn = el('button', 'py-action-btn hidden', '重置分词');
+    this.pyUnsplitBtn = el('button', 'py-link-btn hidden', '还原');
     this.pyUnsplitBtn.type = 'button';
-    this.pyUnsplitBtn.title = '清除手动分隔符';
+    this.pyUnsplitBtn.title = '清除手动分词符';
     this.pyUnsplitBtn.addEventListener('click', () => this._clearManualSplits());
-    this.pyRawBtn = el('button', 'py-action-btn py-raw-btn hidden', '原词');
-    this.pyRawBtn.type = 'button';
-    this.pyRawBtn.title = '直接输入原始字母';
-    this.pyRawBtn.addEventListener('click', () => this._pickRaw());
-    this.pyActions.append(this.pyFixBtn, this.pyUnsplitBtn, this.pyRawBtn);
+    this.pyClearBtn = el('button', 'py-clear-btn');
+    this.pyClearBtn.type = 'button';
+    this.pyClearBtn.title = '清空当前拼音';
+    this.pyClearBtn.setAttribute('aria-label', '清空拼音');
+    this.pyClearBtn.innerHTML = ICONS.close;
+    this.pyClearBtn.addEventListener('click', () => {
+      this.compose = '';
+      this.t9Locked = '';
+      this.t9Syls = [];
+      this.assoc = null;
+      this._updateCompose();
+    });
+    this.pyActions.append(this.pyUnsplitBtn, this.pyClearBtn);
     this.pyStrip.append(this.pyScroll, this.pyActions);
 
-    // Candidate strip with tactile paging arrows (100% width for candidates)
+    // Clean spacious candidate strip
     this.candBar = el('div', 'cand-bar');
     this.candPinyin = el('div', 'cand-pinyin hidden');
     this.candPrev = el('button', 'cand-nav hidden', '‹');
@@ -154,10 +163,15 @@
     this.candNext = el('button', 'cand-nav hidden', '›');
     this.candNext.type = 'button';
     this.candNext.setAttribute('aria-label', '下一页候选词');
-    this.candMore = el('button', 'cand-more hidden', '展开');
+    this.candMore = el('button', 'cand-more hidden');
     this.candMore.type = 'button';
+    this.candMore.title = '展开全部候选';
+    this.candMore.setAttribute('aria-label', '展开全部候选');
     this.candMore.setAttribute('aria-expanded', 'false');
+    this.candMore.innerHTML = ICONS.chevDown;
     this.candBar.append(this.candPinyin, this.candPrev, this.candList, this.candNext, this.candMore);
+    this.candStage.append(this.pyStrip, this.candBar);
+
     this.candPanel = el('div', 'cand-panel hidden');
     this._panelRenderedCount = 0;
     this._panelWords = [];
@@ -265,7 +279,7 @@
     this._wirePress(this.submitBtn, () => this._press('submit'));
     this.bottom.append(this.sepBtn, this.spaceBtn, this.submitBtn);
 
-    r.append(this.toolbar, this.pyStrip, this.candBar, this.candPanel, this.body, this.bottom);
+    r.append(this.toolbar, this.candStage, this.candPanel, this.body, this.bottom);
 
     this.candList.addEventListener('scroll', () => this._updateCandNav(), { passive: true });
     this.candPrev.addEventListener('click', () => {
@@ -706,9 +720,7 @@
     this.pyStrip.classList.toggle('hidden', !showStrip);
     this.root.classList.toggle('has-py-strip', showStrip);
     this.pyTokens.innerHTML = '';
-    this.pyFixBtn.classList.add('hidden');
     this.pyUnsplitBtn.classList.add('hidden');
-    this.pyRawBtn.classList.add('hidden');
 
     if (!showStrip) return;
 
@@ -717,14 +729,13 @@
       return;
     }
 
-    // Build interactive character & boundary chips for full-pinyin mode
+    // Build clean minimal character flow (tight letters, natural space between syllables, clean jade ' for manual splits)
     const raw = this.compose;
     const segInfo =
       this.ime && typeof this.ime.describeSegmentation === 'function'
         ? this.ime.describeSegmentation(raw)
         : null;
 
-    // Map letter-boundary index (1..N-1) -> 'manual' | 'auto' | 'inner'
     const letters = [];
     const manualSplits = new Set();
     for (let i = 0; i < raw.length; i++) {
@@ -747,20 +758,19 @@
       if (i > 0) {
         const isManual = manualSplits.has(i);
         const isAuto = !isManual && autoSplits.has(i);
-        const gap = el(
-          'button',
-          'py-gap ' + (isManual ? 'manual' : isAuto ? 'auto' : 'inner'),
-          isManual ? "'" : isAuto ? '·' : ''
-        );
-        gap.type = 'button';
-        gap.dataset.pos = String(i);
-        gap.title = isManual ? '点击取消手动分词' : "点击此处插入 ' 分隔拼音";
-        gap.setAttribute('aria-label', isManual ? '取消分词' : '在此处分隔拼音');
-        gap.addEventListener('click', () => this._toggleManualSplit(i));
-        this.pyTokens.append(gap);
+        if (isManual || isAuto) {
+          const gap = el('button', 'py-gap ' + (isManual ? 'manual' : 'auto'), isManual ? "'" : '');
+          gap.type = 'button';
+          gap.dataset.pos = String(i);
+          gap.title = isManual ? '点击取消分词' : "点击插入 ' 分词";
+          gap.setAttribute('aria-label', isManual ? '取消分词' : '插入分词');
+          gap.addEventListener('click', () => this._toggleManualSplit(i));
+          this.pyTokens.append(gap);
+        }
       }
       const chSpan = el('span', 'py-ch', letters[i]);
-      chSpan.title = '点击字母左右边缘快速手动分词';
+      chSpan.dataset.idx = String(i);
+      chSpan.title = '轻点字母即可手动分词';
       chSpan.addEventListener('click', (ev) => {
         if (letters.length < 2) return;
         const rect = chSpan.getBoundingClientRect();
@@ -787,20 +797,8 @@
       this.pyTokens.append(trail);
     }
 
-    const cleanRaw = letters.join('');
-    const topCand = this.cands && this.cands[0];
-    if (topCand && topCand.corrected && topCand.corrected !== cleanRaw) {
-      const disp = topCand.correctedDisplay || topCand.corrected;
-      this.pyFixBtn.textContent = `纠错 ${disp}`;
-      this.pyFixBtn.classList.remove('hidden');
-    }
     if (manualSplits.size > 0 || raw.endsWith("'")) {
       this.pyUnsplitBtn.classList.remove('hidden');
-    }
-    if (cleanRaw) {
-      this.pyRawBtn.textContent = `原词`;
-      this.pyRawBtn.title = `直接输入 "${cleanRaw}"`;
-      this.pyRawBtn.classList.remove('hidden');
     }
     requestAnimationFrame(() => {
       if (this.pyScroll) this.pyScroll.scrollLeft = this.pyScroll.scrollWidth;
@@ -817,33 +815,35 @@
     this.candList.innerHTML = '';
 
     if (!words.length && !this.compose && this.mode === 'hw') {
-      this.candList.append(el('div', 'cand-hint', '支持正楷或连笔书写，写完自动出字'));
+      this.candList.append(el('div', 'cand-hint', '支持楷书或连笔书写'));
     } else if (!words.length && !this.compose && this.mode === 'py') {
-      this.candList.append(el('div', 'cand-hint', "拼音输入 · 支持长句、模糊音与 ' 手动分词"));
+      this.candList.append(el('div', 'cand-hint', '拼音检索'));
     }
 
     const barLimit = 60;
-    const showNums = !showAssoc && this.mode === 'py' && !!this.compose;
     words.slice(0, barLimit).forEach((w, i) => {
-      const b = el('button', 'cand' + (i === 0 && !showAssoc ? ' first' : ''));
+      const b = el('button', 'cand' + (i === 0 && !showAssoc ? ' first' : ''), w);
       b.type = 'button';
-      if (showNums && i < 9) {
-        b.append(el('span', 'cand-idx', String(i + 1)), el('span', 'cand-word', w));
-      } else {
-        b.textContent = w;
-      }
       b.addEventListener('click', () => this._pick(i));
       this.candList.append(b);
     });
+
+    if (this.mode === 'py' && this.compose) {
+      const raw = this.compose.replace(/'/g, '');
+      if (raw) {
+        const b = el('button', 'cand raw', raw);
+        b.type = 'button';
+        b.title = `直接输入 "${raw}"`;
+        b.addEventListener('click', () => this._pickRaw());
+        this.candList.append(b);
+      }
+    }
 
     this.candList.scrollLeft = 0;
     const showPaging = words.length > 5;
     this.candPrev.classList.toggle('hidden', !showPaging);
     this.candNext.classList.toggle('hidden', !showPaging);
     this.candMore.classList.toggle('hidden', words.length <= 5);
-    if (words.length > 5) {
-      this.candMore.textContent = words.length > 24 ? `全部(${words.length})` : '展开';
-    }
     this.candBar.classList.toggle('assoc', !!showAssoc);
     this._hidePanel();
     this._syncActionStates();
@@ -854,8 +854,12 @@
     const elList = this.candList;
     if (!elList) return;
     const maxScroll = Math.max(0, elList.scrollWidth - elList.clientWidth);
-    this.candPrev.disabled = elList.scrollLeft <= 1;
-    this.candNext.disabled = maxScroll <= 1 || elList.scrollLeft >= maxScroll - 1;
+    const atStart = elList.scrollLeft <= 1;
+    const atEnd = maxScroll <= 1 || elList.scrollLeft >= maxScroll - 1;
+    this.candPrev.disabled = atStart;
+    this.candNext.disabled = atEnd;
+    this.candList.classList.toggle('fade-left', !atStart);
+    this.candList.classList.toggle('fade-right', !atEnd);
   };
 
   Keyboard.prototype._syncActionStates = function () {
@@ -866,9 +870,7 @@
     if (this.t9SplitBtn) this.t9SplitBtn.disabled = !hasCompose;
     if (this.t9PickBtn) this.t9PickBtn.disabled = !hasCompose;
     if (this.sepBtn) this.sepBtn.disabled = !hasCompose || this.compose.endsWith("'");
-    if (this.spaceBtn) {
-      this.spaceBtn.textContent = hasCompose && this.cands.length ? '空格 · 选首词' : '空格';
-    }
+    if (this.spaceBtn) this.spaceBtn.textContent = '空格';
   };
 
   Keyboard.prototype._appendPanelBatch = function (batchSize) {
@@ -904,26 +906,26 @@
     this._panelRenderedCount = 0;
     this.candPanel.innerHTML = '';
     const head = el('div', 'cand-panel-head');
-    head.append(el('span', 'cand-panel-count', `共 ${words.length} 个候选 · 向下滚动查看更多`));
+    head.append(el('span', 'cand-panel-count', `全部 ${words.length} 项`));
     this.candPanelGrid = el('div', 'cand-panel-grid');
     this.candPanel.append(head, this.candPanelGrid);
     this._appendPanelBatch(140);
     this.candPanel.scrollTop = 0;
-    if (this.candBar && this.candBar.offsetHeight > 0) {
-      this.candPanel.style.top = `${this.candBar.offsetTop + this.candBar.offsetHeight + 6}px`;
+    if (this.candStage && this.candStage.offsetHeight > 0) {
+      this.candPanel.style.top = `${this.candStage.offsetTop + this.candStage.offsetHeight + 6}px`;
     } else {
       this.candPanel.style.top = '';
     }
     this.candPanel.classList.remove('hidden');
-    this.candMore.textContent = '收起';
+    this.candMore.classList.add('open');
+    this.candMore.title = '收起候选';
     this.candMore.setAttribute('aria-expanded', 'true');
   };
 
   Keyboard.prototype._hidePanel = function () {
     this.candPanel.classList.add('hidden');
-    const showAssoc = !this.compose && !this.strokes.length && this.assoc && this.assoc.length;
-    const count = showAssoc ? this.assoc.length : this.cands.length;
-    this.candMore.textContent = count > 24 ? `全部(${count})` : '展开';
+    this.candMore.classList.remove('open');
+    this.candMore.title = '展开全部候选';
     this.candMore.setAttribute('aria-expanded', 'false');
   };
 

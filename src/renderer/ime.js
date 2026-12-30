@@ -846,12 +846,39 @@
       cleanLen >= 5 &&
       bestExactScore < 150000;
 
+    const hasManualSep = input.includes("'");
+    // Only repair manual-split inputs when a >=3-letter chunk itself has no valid full-syllable parse (e.g. jin'tian'zoa'shang'hao),
+    // never override short manual splits like nih'a or xi'an by deleting user letters across '.
+    let hasBadLongChunk = false;
+    if (hasManualSep && origBroken > 0) {
+      const parts = input.split("'").filter(Boolean);
+      for (let pi = 0; pi < parts.length; pi++) {
+        if (parts[pi].length >= 3) {
+          const pSegs = this.segment(parts[pi], this.fuzzyEnabled);
+          if (!pSegs.length || segBrokenCount(pSegs[0]) > 0) {
+            // Skip valid prefix + initial like "nih" -> ni + h (where only the trailing 1-char initial is partial)
+            const pTop = pSegs[0];
+            const onlyTrailingInitial =
+              pTop &&
+              pTop.length >= 2 &&
+              !pTop[pTop.length - 1].full &&
+              pTop.slice(0, -1).every((t) => t.full);
+            if (!onlyTrailingInitial) {
+              hasBadLongChunk = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
     const needsCorrection =
       this.correctEnabled &&
       cleanLen >= 3 &&
       !(isPureInitials && base.exactWhole.length > 0) &&
-      (origBroken > 0 ||
-        (!input.includes("'") && (softTypoCheck || (base.whole.length === 0 && !hasCleanStrongSentence))));
+      (hasManualSep
+        ? hasBadLongChunk
+        : origBroken > 0 || softTypoCheck || (base.whole.length === 0 && !hasCleanStrongSentence));
 
     const repairedWholeHits = [];
     const repairedSentHits = [];
